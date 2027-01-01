@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const {
   buildTitle,
   isCirclePage,
+  circleVersionGroups,
   buildTitleParts,
   classifyHeaderLabels,
   createAcquisition,
@@ -42,6 +43,30 @@ test('circle filters only run on a Melonbooks circle listing with a numeric ID',
     '/detail/detail.php?circle_id=27695', 'https://example.org/circle/index.php?circle_id=1']) {
     assert.equal(isCirclePage(new URL(path, base)), false);
   }
+});
+
+test('only recognized editions of the same circle and category fold together', () => {
+  const book = { owner: '27695', category: '83', available: false, price: 1571 };
+  const entries = [
+    'minty!', '【メロン専売セット】minty!【B2Wスエードタペストリー】',
+    '【メロン専売セット】minty!【メロン限定特典付】【B2Wスエードタペストリー】',
+    'minty!【メロン限定特典付】', 'minty!【上巻】', 'minty!【下巻】',
+    'NUMBER', 'NUMBER真空セット', '同名', '同名',
+  ].map((title, index) => ({ ...book, title, index }));
+  entries.push({ ...entries[3], owner: '2' }, { ...entries[3], category: '9' });
+  const groups = [...circleVersionGroups(entries).values()];
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].map((x) => x.index), [0, 1, 2, 3]);
+});
+
+test('edition ranking prefers an available book, then standard edition, price and page order', () => {
+  const entries = ['本', '本【限定版】', '本【特装版】', '本【メロン限定特典付】']
+    .map((title, index) => ({ title, index, owner: '1', category: '83',
+      available: index !== 0, price: [1500, 5000, 1000, 1000][index] }));
+  const rank = () => [...circleVersionGroups(entries).values()][0].map((x) => x.index);
+  assert.deepEqual(rank(), [2, 3, 1, 0]);
+  entries[0].available = true;
+  assert.deepEqual(rank(), [0, 2, 3, 1]);
 });
 
 test('normalizeSpaces handles full-width and repeated whitespace', () => {
