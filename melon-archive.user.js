@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.2.1
+// @version      2.3.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -10,6 +10,7 @@
 // @downloadURL  https://raw.githubusercontent.com/uyuni-saline/melon-archive/main/melon-archive.user.js
 // @match        https://www.melonbooks.co.jp/detail/detail.php*
 // @match        https://www.melonbooks.co.jp/products/detail.php*
+// @match        https://www.melonbooks.co.jp/circle/index.php*
 // @connect      *
 // @grant        GM_addStyle
 // @grant        GM_deleteValue
@@ -85,6 +86,10 @@
   const SITE_DEFINITION = Object.freeze({
     hostnames: ['www.melonbooks.co.jp'],
     paths: ['/detail/detail.php', '/products/detail.php'],
+    circlePath: '/circle/index.php',
+    circleList: '#contents .search-page .item-list > ul',
+    circleTitle: '.item-meta .product_title',
+    circleCategory: '.item-meta .ancillary_info a[href*="/ebook/list.php"]',
     anchorSelector: '.page-header',
     titleSelector: '.page-header',
     rowSelector: '.item-detail .table-wrapper tr',
@@ -3680,7 +3685,62 @@ legend {
     }
   }
 
+  function isCirclePage(url) {
+    return SITE_DEFINITION.hostnames.includes(url.hostname) &&
+      url.pathname === SITE_DEFINITION.circlePath &&
+      /^\d+$/u.test(url.searchParams.get('circle_id') ?? '');
+  }
+
+  function installCircleFilters() {
+    const id = 'melon-archive-circle-filters';
+    if (document.getElementById(id)) return;
+    const host = document.createElement('aside');
+    host.id = id;
+    host.setAttribute('aria-label', '商品快速筛选');
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `
+      <style>
+        :host { all: initial; position: fixed; right: 10px; top: 50%; transform: translateY(-50%);
+          z-index: 10000; color: #263633; font: 13px/1.5 system-ui, sans-serif; }
+        details { background: white; border: 1px solid #d4dfdb; border-radius: 8px;
+          box-shadow: 0 3px 12px #0002; padding: 8px 11px; }
+        summary { cursor: pointer; color: #17654b; font-weight: 600; }
+        label { display: flex; align-items: center; gap: 6px; margin-top: 7px; cursor: pointer; }
+        input { margin: 0; accent-color: #16835f; }
+        @media (max-width: 600px) { :host { right: 4px; font-size: 12px; } }
+      </style>
+      <details open>
+        <summary>快速筛选</summary>
+        <label><input type="checkbox" checked>隐藏電子書籍</label>
+        <label><input type="checkbox" checked>隐藏過去作まとめ買い</label>
+      </details>`;
+    const [ebooks, bundles] = root.querySelectorAll('input');
+    GM_addStyle('#contents .search-page .item-list > ul > li.melon-archive-filtered { display: none !important; }');
+    const refresh = () => {
+      for (const list of document.querySelectorAll(SITE_DEFINITION.circleList)) {
+        for (const card of list.children) {
+          const title = card.querySelector(SITE_DEFINITION.circleTitle);
+          if (!title && !card.classList.contains('melon-archive-filtered')) continue;
+          const ebook = ebooks.checked && card.querySelector(SITE_DEFINITION.circleCategory);
+          const bundle = bundles.checked && title?.textContent.includes('過去作まとめ買い');
+          card.classList.toggle('melon-archive-filtered', Boolean(title && (ebook || bundle)));
+        }
+      }
+    };
+    root.addEventListener('change', refresh);
+    document.body.append(host);
+    refresh();
+    const observer = new MutationObserver(refresh);
+    observer.observe(document.getElementById('contents') ?? document.body, {
+      childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href'],
+    });
+  }
+
   function main() {
+    if (isCirclePage(new URL(window.location.href))) {
+      installCircleFilters();
+      return;
+    }
     registerMenus();
     const site = getSiteDefinition(window.location.href);
     if (!site) return;
@@ -3709,6 +3769,7 @@ legend {
       getSiteDefinition,
       hasBracketedContent,
       inferImageExtension,
+      isCirclePage,
       insertIssueDate,
       mergeProductRecords,
       moveFavoriteActions,
