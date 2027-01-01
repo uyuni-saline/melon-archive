@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 
 const {
   buildTitle,
+  isCirclePage,
   buildTitleParts,
   classifyHeaderLabels,
   createAcquisition,
@@ -33,6 +34,15 @@ const {
   stripBracketedContent,
   summarizePurchaseProducts,
 } = require('../melon-archive.user.js');
+
+test('circle filters only run on a Melonbooks circle listing with a numeric ID', () => {
+  const base = 'https://www.melonbooks.co.jp';
+  assert.ok(isCirclePage(new URL('/circle/index.php?p=2&circle_id=27695', base)));
+  for (const path of ['/circle/index.php', '/circle/index.php?circle_id=x',
+    '/detail/detail.php?circle_id=27695', 'https://example.org/circle/index.php?circle_id=1']) {
+    assert.equal(isCirclePage(new URL(path, base)), false);
+  }
+});
 
 test('normalizeSpaces handles full-width and repeated whitespace', () => {
   assert.equal(normalizeSpaces('  サークル\u3000名\n  作者  '), 'サークル 名 作者');

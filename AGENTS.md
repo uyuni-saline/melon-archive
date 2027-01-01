@@ -33,6 +33,8 @@ Melonbooks selectors and visual colors belong in `SITE_DEFINITION`. Keep title f
 
 ## Preserved behavior
 
+- On circle pages with a numeric circle_id, filter only product cards in the search results. Hide ebook category links' cards and titles containing 過去作まとめ買い by default. Check both toggles independently and preserve layout placeholders.
+
 - Default output format: `(イベント) [サークル (作家)] タイトル (ジャンル)`.
 - The settings dialog may omit event, circle, author, or genre from the composed title, but must always retain the product title.
 - If a circle exists without an author, preserve the empty `()` author placeholder.
