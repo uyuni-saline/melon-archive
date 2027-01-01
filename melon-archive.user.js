@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.4.0
+// @version      2.5.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -39,7 +39,9 @@
   const SETTINGS_SCHEMA_VERSION = 3;
   const ARCHIVE_SCHEMA_VERSION = 1;
   const DATABASE_NAME = 'melon-archive';
-  const DATABASE_VERSION = 1;
+  const DATABASE_VERSION = 2;
+  const SHOW_EVENTS_KEY = 'circleShowEvents';
+  const NO_EVENT_TTL = 30 * 86400_000;
   const DIRECTORY_HANDLE_KEY = 'archive-directory';
   const NOW_PRINTING_PATTERN = /(?:now[_-]?printing|image=(?:&|$))/iu;
   const AUTHOR_PLACEHOLDER = true;
@@ -94,6 +96,7 @@
     circleOwner: '.item-meta .ancillary_info a[href*="/circle/index.php"]',
     circleCart: '.item-meta .to_cart.cart',
     circlePrice: '.item-meta .item-price',
+    circleEventCategory: '.item-meta .ancillary_info a[href*="/book/list.php"], .item-meta .ancillary_info a[href*="/ebook/list.php"]',
     anchorSelector: '.page-header',
     titleSelector: '.page-header',
     rowSelector: '.item-detail .table-wrapper tr',
@@ -1241,6 +1244,9 @@ legend {
       const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
       request.addEventListener('upgradeneeded', () => {
         const database = request.result;
+        if (!database.objectStoreNames.contains('events')) {
+          database.createObjectStore('events', { keyPath: 'productId' });
+        }
         if (!database.objectStoreNames.contains('products')) {
           database.createObjectStore('products', { keyPath: 'key' });
         }
@@ -1567,12 +1573,12 @@ legend {
    * @param {typeof SITE_DEFINITION} site
    * @returns {{rawTitle: string, info: Record<string, string>}}
    */
-  function extractProduct(site) {
+  function extractProduct(site, page = document) {
     const info = {};
-    const titleElement = document.querySelector(site.titleSelector);
+    const titleElement = page.querySelector(site.titleSelector);
     const rawTitle = normalizeSpaces(titleElement?.innerText || titleElement?.textContent || '');
 
-    for (const row of document.querySelectorAll(site.rowSelector)) {
+    for (const row of page.querySelectorAll(site.rowSelector)) {
       const keyCell = row.querySelector('th');
       const valueCell = row.querySelector('td');
       if (!keyCell || !valueCell) continue;
@@ -3506,6 +3512,10 @@ legend {
       purchaseEditButton.hidden = true;
       purchaseEditButton.setAttribute('aria-label', '修改购入记录');
       const product = extractProduct(site);
+      if (GM_getValue(SHOW_EVENTS_KEY, true) && product.rawTitle && Object.keys(product.info).length) {
+        const productId = new URL(window.location.href).searchParams.get('product_id');
+        void rememberEvent(productId, product.info);
+      }
       const isDoujinProduct = extractHeaderClassifications().headerLabels.some((label) =>
         label.includes('同人')
       );
@@ -3739,6 +3749,146 @@ legend {
     };
   }
 
+  function rememberEvent(productId, info) {
+    const eventFull = pickField(info, 'イベント', '初出イベント');
+    const entry = { productId, eventFull, checkedAt: Date.now() };
+    return databasePut('events', entry).catch(() => {}).then(() => eventFull);
+  }
+
+  function cachedEvent(product, cache, now = Date.now()) {
+    const saved = product?.titleParts?.eventFull || product?.titleParts?.event;
+    if (saved) return saved;
+    if (cache?.eventFull) return cache.eventFull;
+    return cache && now - cache.checkedAt < NO_EVENT_TTL ? '' : null;
+  }
+
+  async function fetchCircleEvent(url, signal) {
+    const response = await fetch(url, { mode: 'same-origin', signal });
+    if (!response.ok || !getSiteDefinition(response.url) ||
+        new URL(response.url).searchParams.get('product_id') !== url.searchParams.get('product_id')) {
+      throw new Error('无法读取商品详情');
+    }
+    // Template content stays inert, including sample images and scripts.
+    const template = document.createElement('template');
+    template.innerHTML = await response.text();
+    const page = template.content;
+    const product = extractProduct(SITE_DEFINITION, page);
+    const id = url.searchParams.get('product_id');
+    const canonical = page.querySelector('link[rel="canonical"]')?.getAttribute('href');
+    if (!product.rawTitle || !Object.keys(product.info).length ||
+        (canonical && new URL(canonical, url).searchParams.get('product_id') !== id)) {
+      throw new Error('商品详情不完整');
+    }
+    return rememberEvent(id, product.info);
+  }
+
+  function showCircleEvent(card, eventFull) {
+    const old = card.querySelector('.melon-archive-event');
+    const link = card.querySelector(SITE_DEFINITION.circleTitle)?.closest('a');
+    const short = normalizeEventName(eventFull);
+    if (!short || !link) {
+      old?.remove();
+      card.querySelector('.melon-archive-spacer')?.classList.remove('melon-archive-spacer');
+      return;
+    }
+    if (old?.title === eventFull && old.nextElementSibling === link) return;
+    old?.remove();
+    const previous = link.previousElementSibling;
+    if (previous?.tagName === 'P' && previous.style.opacity === '0') {
+      previous.classList.add('melon-archive-spacer');
+    }
+    const label = document.createElement('div');
+    label.className = 'melon-archive-event';
+    label.title = eventFull;
+    label.textContent = short;
+    link.before(label);
+  }
+
+  function createCircleEvents(toggle) {
+    const tracked = new Map();
+    const results = new Map();
+    const pending = new Map();
+    const local = new Map();
+    let nextStart = 0;
+    const visible = (id) => [...tracked.values()].some((item) => item.near && item.id === id);
+    const pump = () => {
+      if (!toggle.checked || pending.size >= 2 || document.hidden) return;
+      const item = [...tracked.values()].find(({ near, id }) =>
+        near && local.get(id) === null && !pending.has(id) && !results.has(id));
+      if (!item) return;
+      const { id, url } = item;
+      const controller = new AbortController();
+      pending.set(id, controller);
+      const resolve = async () => {
+        while (Date.now() < nextStart) {
+          await new Promise((done) => setTimeout(done, nextStart - Date.now()));
+        }
+        if (!visible(id) || controller.signal.aborted || document.hidden) return;
+        nextStart = Date.now() + 500;
+        const timeout = setTimeout(() => controller.abort('timeout'), 15000);
+        try {
+          render(id, await fetchCircleEvent(url, controller.signal));
+        } finally {
+          clearTimeout(timeout);
+        }
+      };
+      resolve().catch(() => {
+        // Suppress repeated failures only for this page, never as a 30-day negative result.
+        if (!controller.signal.aborted || controller.signal.reason === 'timeout') results.set(id, '');
+      }).finally(() => {
+        pending.delete(id);
+        pump();
+      });
+      pump();
+    };
+    function render(id, full) {
+      results.set(id, full);
+      for (const [card, entry] of tracked) {
+        if (entry.id === id) showCircleEvent(card, full);
+      }
+    }
+    async function readLocal(id) {
+      local.set(id, 'reading');
+      const product = await databaseGet('products', 'melonbooks:' + id).catch(() => null);
+      const full = cachedEvent(product, null) ??
+        cachedEvent(null, await databaseGet('events', id).catch(() => null));
+      local.set(id, full);
+      if (full !== null) render(id, full);
+      else pump();
+    }
+    const observer = new IntersectionObserver((changes) => {
+      for (const change of changes) {
+        const item = tracked.get(change.target);
+        if (!item) continue;
+        item.near = change.isIntersecting;
+        if (item.near && !local.has(item.id)) void readLocal(item.id);
+      }
+      pump();
+    }, { rootMargin: '300px 0px' });
+    document.addEventListener('visibilitychange', pump);
+    toggle.addEventListener('change', () => GM_setValue(SHOW_EVENTS_KEY, toggle.checked));
+    return (cards) => {
+      for (const [card, item] of tracked) {
+        if (!cards.has(card) || cards.get(card).id !== item.id) {
+          observer.unobserve(card);
+          tracked.delete(card);
+          showCircleEvent(card, '');
+        }
+      }
+      for (const [card, item] of cards) {
+        if (!tracked.has(card)) {
+          tracked.set(card, item);
+          observer.observe(card);
+        }
+        if (results.has(item.id)) showCircleEvent(card, results.get(item.id));
+      }
+      for (const [id, controller] of pending) {
+        if (![...tracked.values()].some((item) => item.id === id)) controller.abort();
+      }
+      pump();
+    };
+  }
+
   function installCircleFilters() {
     const id = 'melon-archive-circle-filters';
     if (document.getElementById(id)) return;
@@ -3762,17 +3912,25 @@ legend {
         <label><input type="checkbox" checked>隐藏電子書籍</label>
         <label><input type="checkbox" checked>隐藏過去作まとめ買い</label>
         <label><input type="checkbox" checked>折叠同作品的其他版本</label>
+        <label style="border-top:1px solid #d4dfdb;padding-top:7px"><input type="checkbox">显示展会信息</label>
       </details>`;
-    const [ebooks, bundles, fold] = root.querySelectorAll('input');
+    const [ebooks, bundles, fold, events] = root.querySelectorAll('input');
+    events.checked = GM_getValue(SHOW_EVENTS_KEY, true);
+    const updateEvents = createCircleEvents(events);
     GM_addStyle(`
       ${SITE_DEFINITION.circleList} > li.melon-archive-filtered { display: none !important; }
       ${SITE_DEFINITION.circleList} > li.melon-archive-ordered { order: var(--ma-order); }
+      #contents .item-meta .melon-archive-spacer { display: none !important; }
+      #contents .item-meta .melon-archive-event { width: fit-content; max-width: 100%; margin: 0 auto;
+        padding: 0 6px; box-sizing: border-box; background: #e1f5e9; color: #17654b; border-radius: 4px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.4 system-ui,sans-serif; }
       #contents .melon-archive-versions { display: block; margin: 5px auto; padding: 4px 8px;
         border: 1px solid #badbcf; background: #f1faf6; border-radius: 5px; cursor: pointer;
         color: #17654b; font: 600 12px/1.4 system-ui, sans-serif; }
     `);
     const expanded = new Set();
     const refresh = () => {
+      const eventCards = new Map();
       for (const list of document.querySelectorAll(SITE_DEFINITION.circleList)) {
         const entries = [];
         const hidden = new Set();
@@ -3802,6 +3960,18 @@ legend {
         }
         for (const [index, card] of cards.entries()) {
           card.classList.toggle('melon-archive-filtered', hidden.has(card));
+          if (events.checked && !hidden.has(card) &&
+              card.querySelector(SITE_DEFINITION.circleEventCategory)?.textContent.includes('同人誌')) {
+            const link = card.querySelector(SITE_DEFINITION.circleTitle)?.closest('a');
+            if (link && getSiteDefinition(link.href)) {
+              const url = new URL(link.href);
+              if (url.origin === window.location.origin) {
+                const id = url.searchParams.get('product_id');
+                url.search = '?product_id=' + id;
+                eventCards.set(card, { id, url, near: false });
+              }
+            }
+          }
           const ordered = order.size > 0 && Boolean(card.querySelector(SITE_DEFINITION.circleTitle));
           card.classList.toggle('melon-archive-ordered', ordered);
           if (ordered) card.style.setProperty('--ma-order', order.get(card) ?? (index - cards.length) * cards.length);
@@ -3831,6 +4001,7 @@ legend {
           };
         }
       }
+      updateEvents(eventCards);
     };
     fold.addEventListener('change', () => expanded.clear());
     root.addEventListener('change', refresh);
@@ -3877,6 +4048,8 @@ legend {
       inferImageExtension,
       isCirclePage,
       circleVersionGroups,
+      cachedEvent,
+      extractProduct,
       insertIssueDate,
       mergeProductRecords,
       moveFavoriteActions,
