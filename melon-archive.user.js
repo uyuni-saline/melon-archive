@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.3.0
+// @version      2.4.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -90,6 +90,10 @@
     circleList: '#contents .search-page .item-list > ul',
     circleTitle: '.item-meta .product_title',
     circleCategory: '.item-meta .ancillary_info a[href*="/ebook/list.php"]',
+    circleBook: '.item-meta .ancillary_info a[href*="/book/list.php"]',
+    circleOwner: '.item-meta .ancillary_info a[href*="/circle/index.php"]',
+    circleCart: '.item-meta .to_cart.cart',
+    circlePrice: '.item-meta .item-price',
     anchorSelector: '.page-header',
     titleSelector: '.page-header',
     rowSelector: '.item-detail .table-wrapper tr',
@@ -3691,6 +3695,50 @@ legend {
       /^\d+$/u.test(url.searchParams.get('circle_id') ?? '');
   }
 
+  function circleEdition(title) {
+    // Only remove known edition descriptors. Volume numbers and subtitles are significant.
+    const original = normalizeSpaces(title);
+    const base = normalizeSpaces(original.replace(
+      /【(?:メロン(?:ブックス)?(?:専売セット|限定セット|限定特典付(?:き)?)|通常版|特装版|限定版|[ABＡＢ][0-9０-９]+(?:[WＷ]?スエード)?タペストリー)】/gu, ''
+    ));
+    return { base, variant: base !== original };
+  }
+
+  function circleVersionGroups(entries) {
+    const groups = new Map();
+    for (const entry of entries) {
+      const { base, variant } = circleEdition(entry.title);
+      if (!base || !entry.owner || !entry.category) continue;
+      const key = JSON.stringify([entry.owner, entry.category, base]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ ...entry, variant });
+    }
+    for (const [key, group] of groups) {
+      if (group.length < 2 || !group.some((item) => item.variant)) {
+        groups.delete(key);
+        continue;
+      }
+      group.sort((a, b) => Number(b.available) - Number(a.available) ||
+        Number(a.variant) - Number(b.variant) || a.price - b.price || a.index - b.index);
+    }
+    return groups;
+  }
+
+  function readCircleBook(card, title, index) {
+    const book = card.querySelector(SITE_DEFINITION.circleBook);
+    if (!book?.textContent.includes('同人誌')) return null;
+    const owner = card.querySelector(SITE_DEFINITION.circleOwner);
+    if (!owner) return null;
+    const price = extractNumericPrice(card.querySelector(SITE_DEFINITION.circlePrice)?.textContent);
+    return {
+      card, index, title: title.textContent,
+      owner: new URL(owner.href).searchParams.get('circle_id'),
+      category: new URL(book.href).searchParams.get('category_id'),
+      available: Boolean(card.querySelector(SITE_DEFINITION.circleCart)),
+      price: price ? Number(price) : Infinity,
+    };
+  }
+
   function installCircleFilters() {
     const id = 'melon-archive-circle-filters';
     if (document.getElementById(id)) return;
@@ -3713,20 +3761,78 @@ legend {
         <summary>快速筛选</summary>
         <label><input type="checkbox" checked>隐藏電子書籍</label>
         <label><input type="checkbox" checked>隐藏過去作まとめ買い</label>
+        <label><input type="checkbox" checked>折叠同作品的其他版本</label>
       </details>`;
-    const [ebooks, bundles] = root.querySelectorAll('input');
-    GM_addStyle('#contents .search-page .item-list > ul > li.melon-archive-filtered { display: none !important; }');
+    const [ebooks, bundles, fold] = root.querySelectorAll('input');
+    GM_addStyle(`
+      ${SITE_DEFINITION.circleList} > li.melon-archive-filtered { display: none !important; }
+      ${SITE_DEFINITION.circleList} > li.melon-archive-ordered { order: var(--ma-order); }
+      #contents .melon-archive-versions { display: block; margin: 5px auto; padding: 4px 8px;
+        border: 1px solid #badbcf; background: #f1faf6; border-radius: 5px; cursor: pointer;
+        color: #17654b; font: 600 12px/1.4 system-ui, sans-serif; }
+    `);
+    const expanded = new Set();
     const refresh = () => {
       for (const list of document.querySelectorAll(SITE_DEFINITION.circleList)) {
-        for (const card of list.children) {
+        const entries = [];
+        const hidden = new Set();
+        const order = new Map();
+        const controls = new Map();
+        const cards = Array.from(list.children);
+        for (const [index, card] of cards.entries()) {
           const title = card.querySelector(SITE_DEFINITION.circleTitle);
-          if (!title && !card.classList.contains('melon-archive-filtered')) continue;
-          const ebook = ebooks.checked && card.querySelector(SITE_DEFINITION.circleCategory);
-          const bundle = bundles.checked && title?.textContent.includes('過去作まとめ買い');
-          card.classList.toggle('melon-archive-filtered', Boolean(title && (ebook || bundle)));
+          if (!title) continue;
+          const ebook = card.querySelector(SITE_DEFINITION.circleCategory);
+          if ((ebooks.checked && ebook) || (bundles.checked && title.textContent.includes('過去作まとめ買い'))) {
+            hidden.add(card);
+          } else if (fold.checked && !ebook) {
+            const entry = readCircleBook(card, title, index);
+            if (entry) entries.push(entry);
+          }
+        }
+        for (const [key, group] of circleVersionGroups(entries)) {
+          const [primary, ...others] = group;
+          const open = expanded.has(key);
+          controls.set(primary.card, { key, open, count: others.length });
+          if (!open) for (const other of others) hidden.add(other.card);
+          // Negative flex order keeps the placeholders last without moving storefront nodes.
+          const first = Math.min(...group.map((item) => item.index));
+          const start = (first - cards.length) * cards.length;
+          group.forEach(({ card }, offset) => order.set(card, start + offset));
+        }
+        for (const [index, card] of cards.entries()) {
+          card.classList.toggle('melon-archive-filtered', hidden.has(card));
+          const ordered = order.size > 0 && Boolean(card.querySelector(SITE_DEFINITION.circleTitle));
+          card.classList.toggle('melon-archive-ordered', ordered);
+          if (ordered) card.style.setProperty('--ma-order', order.get(card) ?? (index - cards.length) * cards.length);
+          else card.style.removeProperty('--ma-order');
+          let button = card.querySelector('.melon-archive-versions');
+          const control = controls.get(card);
+          if (!control) {
+            button?.remove();
+            continue;
+          }
+          if (!button) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'melon-archive-versions';
+            const title = card.querySelector(SITE_DEFINITION.circleTitle);
+            (title.closest('a') ?? title).after(button);
+          }
+          const { key, open, count } = control;
+          button.setAttribute('aria-expanded', String(open));
+          const label = open ? '▾ 收起其他版本' : `▸ 其他版本（${count}）`;
+          if (button.textContent !== label) button.textContent = label;
+          button.onclick = (event) => {
+            event.stopPropagation();
+            if (open) expanded.delete(key);
+            else expanded.add(key);
+            refresh();
+          };
         }
       }
     };
+    fold.addEventListener('change', () => expanded.clear());
     root.addEventListener('change', refresh);
     document.body.append(host);
     refresh();
@@ -3770,6 +3876,7 @@ legend {
       hasBracketedContent,
       inferImageExtension,
       isCirclePage,
+      circleVersionGroups,
       insertIssueDate,
       mergeProductRecords,
       moveFavoriteActions,
