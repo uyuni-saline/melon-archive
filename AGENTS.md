@@ -33,6 +33,8 @@ Melonbooks selectors and visual colors belong in `SITE_DEFINITION`. Keep title f
 
 ## Preserved behavior
 
+- Circle event badges use the title spacer without replacing promotions. Respect the persistent switch, visible doujin cards only, local purchase data before event cache, and at most two staggered same-origin requests. Never store failed responses as missing events or add purchases during lookup.
+
 - On circle pages, apply ebook and 過去作まとめ買い filters before folding recognized print editions by circle, category and base title. Check all three toggles, expansion beside the primary card, and original order on disabling folding. Preserve placeholders and individual product IDs.
 
 - Default output format: `(イベント) [サークル (作家)] タイトル (ジャンル)`.

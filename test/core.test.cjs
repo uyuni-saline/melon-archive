@@ -6,6 +6,8 @@ const assert = require('node:assert/strict');
 const {
   buildTitle,
   isCirclePage,
+  cachedEvent,
+  extractProduct,
   circleVersionGroups,
   buildTitleParts,
   classifyHeaderLabels,
@@ -67,6 +69,26 @@ test('edition ranking prefers an available book, then standard edition, price an
   assert.deepEqual(rank(), [2, 3, 1, 0]);
   entries[0].available = true;
   assert.deepEqual(rank(), [0, 2, 3, 1]);
+});
+
+test('event cache prefers owned metadata and expires only confirmed missing events', () => {
+  const now = 40 * 86400000;
+  const missing = { eventFull: '', checkedAt: 0 };
+  const found = { eventFull: 'コミックマーケット109', checkedAt: 0 };
+  assert.equal(cachedEvent({ titleParts: { event: 'C108' } }, found, now), 'C108');
+  assert.equal(cachedEvent(null, found, now), found.eventFull);
+  assert.equal(cachedEvent(null, missing, 29 * 86400000), '');
+  assert.equal(cachedEvent(null, missing, 30 * 86400000), null);
+  assert.equal(cachedEvent(null, null, now), null);
+});
+
+test('detached product table reads an event link without using the circle page title', () => {
+  const row = { querySelector: (key) => key === 'th' ? { textContent: '初出イベント' } :
+    { querySelectorAll: () => [{ textContent: 'コミックマーケット109' }] } };
+  const page = { querySelector: () => ({ textContent: 'LILITH' }), querySelectorAll: () => [row] };
+  const product = extractProduct({}, page);
+  assert.equal(buildTitleParts(product).event, 'C109');
+  assert.equal(product.rawTitle, 'LILITH');
 });
 
 test('normalizeSpaces handles full-width and repeated whitespace', () => {
