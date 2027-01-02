@@ -13,6 +13,9 @@ const {
   needsCartPresentation,
   cartTotal,
   nativeCartButton,
+  nativeCartCount,
+  nativeCardButton,
+  galleryIsOpen,
   readCartItem,
   extractProduct,
   circleVersionGroups,
@@ -690,4 +693,46 @@ test('cart prefers the displayed cover and repairs legacy sharing notices withou
   assert.equal(needsCartPresentation({ byline: 'A', cover: notice }), true);
   assert.equal(needsCartPresentation({ byline: 'A', cover }), false);
   assert.equal(needsCartPresentation({ byline: '', cover: cover + '&c=0' }), false);
+});
+
+test('gallery visibility respects direct PhotoSwipe links, open DOM and normal anchors', () => {
+  const page = { querySelector: () => null };
+  assert.equal(galleryIsOpen('#&gid=null&pid=1', page), true);
+  assert.equal(galleryIsOpen('#pid=2&gid=1', page), true);
+  assert.equal(galleryIsOpen('#cart_anchor', page), false);
+  assert.equal(galleryIsOpen('', { querySelector: () => ({}) }), true);
+  assert.equal(galleryIsOpen('', page), false);
+});
+
+test('empty cart label means zero but an absent label is not evidence', () => {
+  const count = (textContent) => nativeCartCount({ querySelector: () => ({ textContent }) });
+  assert.equal(count('  '), 0);
+  assert.equal(count('1'), 1);
+  assert.equal(count('---'), null);
+  assert.equal(nativeCartCount({ querySelector: () => null }), null);
+});
+
+test('native recommendation actions require an exact product, variant, status and single unit', () => {
+  const attrs = { 'data-product_id': '4019029', 'data-product_class_id': '2644346' };
+  const item = { id: '4019029', status: 'reserve' };
+  const link = {
+    href: 'https://www.melonbooks.co.jp/detail/detail.php?product_id=4019029',
+    getAttribute: (key) => attrs[key], classList: { contains: (name) => name === 'reserve' },
+    textContent: '予約',
+  };
+  const page = { querySelectorAll: () => [link] };
+  assert.equal(nativeCardButton(page, item, '2644346'), link);
+  assert.equal(nativeCardButton(page, item, '2644347'), null);
+  assert.equal(nativeCardButton(page, item, undefined), null);
+  item.status = 'stock';
+  assert.equal(nativeCardButton(page, item, '2644346'), null);
+  link.classList.contains = (name) => name === 'cart';
+  link.textContent = ' カート';
+  attrs['data-quantity'] = '1';
+  assert.equal(nativeCardButton(page, item, '2644346'), link);
+  attrs['data-quantity'] = '2';
+  assert.equal(nativeCardButton(page, item, '2644346'), null);
+  attrs['data-quantity'] = '1';
+  link.href = 'https://www.melonbooks.co.jp/detail/detail.php?product_id=999';
+  assert.equal(nativeCardButton(page, item, '2644346'), null);
 });
