@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.8.0
+// @version      2.9.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -11,6 +11,7 @@
 // @match        https://www.melonbooks.co.jp/detail/detail.php*
 // @match        https://www.melonbooks.co.jp/products/detail.php*
 // @match        https://www.melonbooks.co.jp/circle/index.php*
+// @match        https://www.melonbooks.co.jp/clipboard/*
 // @connect      *
 // @grant        GM_addStyle
 // @grant        GM_deleteValue
@@ -103,6 +104,10 @@
     rowSelector: '.item-detail .table-wrapper tr',
     releaseDateSelector: '.item-metas-wrap .product-info__release-date',
     cartCount: '.g-nav-cart .cart-label',
+    clipboardBody: '#contents .my-page',
+    clipboardRecommendations: '#rt_rwd_cart_auto1',
+    clipboardHeading: 'h3.section-find',
+    clipboardSection: '.main-section',
     cartHeader: '#g-header, .g-header_nav_primary, .g-nav-cart, .header_belt_penetration',
     cartCover: '.item-img .slider figure:not(.slick-cloned) img, .main_image img, .item-main img',
     cartContent: '#contents',
@@ -3740,18 +3745,35 @@ legend {
     return 'unknown';
   }
 
+  function isCartNotice(source) {
+    if (!source) return false;
+    try {
+      const url = new URL(source);
+      return url.pathname.endsWith('/resize_image.php') && url.searchParams.getAll('c').includes('1');
+    } catch {
+      return false;
+    }
+  }
+
+  function needsCartPresentation(item) {
+    return item.byline === undefined || isCartNotice(item.cover);
+  }
+
   function cartPresentation(page, url, product) {
     const byline = buildTitle({ info: product.info }, { includeGenre: false });
     const image = page.querySelector(SITE_DEFINITION.cartCover);
     const sources = [
+      image?.currentSrc, image?.getAttribute('src'),
+      image?.getAttribute('data-src'), image?.getAttribute('data-lazy'), image?.getAttribute('data-original'),
+      image?.closest?.('a[data-size], a[href*="resize_image.php"]')?.getAttribute('href'),
       page.querySelector('meta[property="og:image"]')?.getAttribute('content'),
-      image?.getAttribute('data-src'), image?.getAttribute('data-lazy'), image?.getAttribute('src'),
     ];
     for (const source of sources) {
       if (!source) continue;
       try {
         const cover = new URL(source, url);
-        if (cover.protocol === 'https:') return { byline, cover: cover.href };
+        if (cover.protocol !== 'https:' || NOW_PRINTING_PATTERN.test(cover.href) || isCartNotice(cover.href)) continue;
+        return { byline, cover: cover.href };
       } catch { /* Try the next image. */ }
     }
     return { byline, cover: null };
@@ -3892,11 +3914,23 @@ legend {
     });
   }
 
-  function installLocalCart(product, group) {
+  function installClipboardCart() {
+    const site = SITE_DEFINITION;
+    const body = document.querySelector(site.clipboardBody);
+    if (!body || document.getElementById('melon-archive-local-cart')) return;
+    const marker = body.querySelector(site.clipboardRecommendations) ||
+      [...body.querySelectorAll(site.clipboardHeading)].find((node) =>
+        normalizeSpaces(node.textContent) === '他の人はこんな商品も買っています');
+    const recommendation = marker?.closest(site.clipboardSection) ?? body.querySelector(site.clipboardSection);
+    installLocalCart(null, null, { body, recommendation });
+  }
+
+  function installLocalCart(product, group, embedded = null) {
     const current = () => readCartItem(document, new URL(window.location.href), product.rawTitle, product);
-    const id = current().id;
-    const host = document.createElement('aside');
+    const id = embedded ? null : current().id;
+    const host = document.createElement(embedded ? 'section' : 'aside');
     host.id = 'melon-archive-local-cart';
+    if (embedded) host.setAttribute('data-inline', '');
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `
       <style>
@@ -3934,24 +3968,24 @@ legend {
         dialog section { flex:1; }
         header { display:flex; justify-content:space-between; align-items:center; padding:12px 20px;
           font-size:17px; font-weight:700; background:white; border-bottom:1px solid #dae6de; }
-        dialog main { flex:1; min-height:0; max-height:none; padding:0 18px 18px;
+        .gallery main { flex:1; min-height:0; max-height:none; padding:0 18px 18px;
           display:grid; grid-template-columns:repeat(auto-fill,minmax(min(185px,100%),1fr));
           gap:12px; align-content:start; }
-        dialog h4 { grid-column:1/-1; font-size:15px; }
-        dialog .row { min-width:0; background:white; border:1px solid #dae6de; border-radius:10px;
+        .gallery h4 { grid-column:1/-1; font-size:15px; }
+        .gallery .row { min-width:0; background:white; border:1px solid #dae6de; border-radius:10px;
           padding:10px; align-items:center; gap:8px; }
-        dialog .row a { grid-column:1/-1; grid-row:1; }
-        dialog .row span { grid-row:2; text-align:center; }
-        dialog .row button { grid-column:3; grid-row:2; font-size:20px; }
-        dialog .row input { grid-column:1; grid-row:2; width:16px; height:16px; }
+        .gallery .row a { grid-column:1/-1; grid-row:1; }
+        .gallery .row span { grid-row:2; text-align:center; }
+        .gallery .row button { grid-column:3; grid-row:2; font-size:20px; }
+        .gallery .row input { grid-column:1; grid-row:2; width:16px; height:16px; }
         .cover { display:grid; grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr); place-items:center; aspect-ratio:3/4; margin-bottom:8px;
           background:#eef2ef; border-radius:6px; color:#667670; }
         .cover img { width:100%; height:100%; min-height:0; object-fit:contain; }
-        dialog footer { background:white; display:flex; align-items:center; gap:10px 18px;
+        .gallery footer { background:white; display:flex; align-items:center; gap:10px 18px;
           flex-wrap:wrap; padding:12px 18px; max-height:28dvh; overflow:auto; }
-        dialog footer nav { gap:12px; margin:0; }
-        dialog footer #send { width:auto; padding:9px 16px; margin:0 0 0 auto; }
-        dialog footer output:empty { display:none; }
+        .gallery footer nav { gap:12px; margin:0; }
+        .gallery footer #send { width:auto; padding:9px 16px; margin:0 0 0 auto; }
+        .gallery footer output:empty { display:none; }
         input { margin:0; accent-color:#197453; }
         button { font:inherit; border:none; background:none; cursor:pointer; color:#285f50; padding:3px; }
         button:disabled { opacity:.5; cursor:default; }
@@ -3962,6 +3996,10 @@ legend {
         .danger { color:#9f473b; }
         #send { box-sizing:border-box; width:100%; margin-top:7px; padding:8px; border-radius:6px; background:#17654b; color:white; }
         output { display:block; color:#845021; overflow-wrap:anywhere; }
+        :host([data-inline]) { display:block; width:100%; margin:28px 0; text-align:left; clear:both; }
+        article.gallery { background:#f5f8f6; border:1px solid #dae6de; border-radius:12px; overflow:hidden; }
+        article.gallery main { overflow:visible; padding-top:12px; }
+        article.gallery footer { max-height:none; overflow:visible; }
       </style>
       <details><summary><button id="expand" title="放大购物车" aria-label="放大购物车">⤢</button><span></span></summary>
       <section><main></main>
@@ -3971,7 +4009,7 @@ legend {
         <button id="send"></button><output role="status"></output>
         <nav><button id="restore">恢复上次清空</button><button class="danger" id="clear">清空临时购物车</button></nav>
       </footer></section></details>
-      <dialog aria-label="临时购物车"><header>临时购物车<button id="close">缩小 ↙</button></header></dialog>`;
+      <dialog class="gallery" aria-label="临时购物车"><header>临时购物车<button id="close">缩小 ↙</button></header></dialog>`;
     const $ = (selector) => root.querySelector(selector);
     const add = createButton('🛒临时购物车', 'local-cart');
     const selected = new Set();
@@ -3979,6 +4017,20 @@ legend {
     const dialog = $('dialog');
     const section = $('section');
     const status = $('output');
+    if (embedded) {
+      const gallery = document.createElement('article');
+      gallery.className = 'gallery';
+      const heading = document.createElement('header');
+      heading.textContent = '🛒 临时购物车';
+      gallery.append(heading, section);
+      panel.remove();
+      dialog.remove();
+      root.append(gallery);
+      const reload = $('nav a');
+      reload.textContent = '刷新本页 ↻';
+      reload.target = '_self';
+      reload.href = window.location.href;
+    }
     let busy = false;
     let items = [];
     const selectable = (item) => ['stock', 'reserve'].includes(item.status) && item.price != null;
@@ -3989,8 +4041,8 @@ legend {
       if (loading) return;
       loading = true;
       try {
-        while ((dialog.open || panel.open) && !busy && !document.hidden) {
-          const item = items.find((entry) => entry.byline === undefined && !attempted.has(entry.id));
+        while ((embedded || dialog.open || panel.open) && !busy && !document.hidden) {
+          const item = items.find((entry) => needsCartPresentation(entry) && !attempted.has(entry.id));
           if (!item) break;
           attempted.add(item.id);
           try {
@@ -3998,7 +4050,9 @@ legend {
             const detail = await fetchDetailPage(url, AbortSignal.timeout(15000));
             const extra = cartPresentation(detail.page, url, detail.product);
             const saved = GM_getValue(CART_PREFIX + item.id);
-            if (saved?.added === item.added && saved.byline === undefined) {
+            if (saved && saved.added === item.added && needsCartPresentation(saved)) {
+              extra.byline ||= saved.byline || '';
+              extra.cover ||= saved.cover || null;
               storeCartItem({ ...saved, ...extra });
               const visible = items.find((entry) => entry.id === item.id && entry.added === item.added);
               const link = $('main a[data-id="' + item.id + '"]');
@@ -4016,10 +4070,10 @@ legend {
     function fillLink(link, item) {
       link.replaceChildren();
       link.title = [item.byline, item.title].filter(Boolean).join('\n');
-      if (dialog.open) {
+      if (embedded || dialog.open) {
         const cover = document.createElement('div');
         cover.className = 'cover';
-        if (item.cover) {
+        if (item.cover && !isCartNotice(item.cover)) {
           const image = document.createElement('img');
           image.loading = 'lazy';
           image.alt = item.title;
@@ -4051,13 +4105,15 @@ legend {
       for (const key of selected) {
         if (!items.some((item) => item.id === key && selectable(item))) selected.delete(key);
       }
-      const saved = items.find((item) => item.id === id);
-      const state = saved?.status ?? current().status;
-      add.style.setProperty('--cart-color', SITE_DEFINITION.cartColors[state]);
-      add.disabled = busy || Boolean(saved);
-      add.textContent = saved ? '🛒临时购物车 ✓' : '🛒临时购物车';
-      add.title = CART_GROUPS[state] + ' · ' + (saved ? '已在临时购物车' : '加入临时购物车');
-      $('summary span').textContent = '临时购物车 · ' + items.length + ' 件　' + cartTotal(items);
+      if (!embedded) {
+        const saved = items.find((item) => item.id === id);
+        const state = saved?.status ?? current().status;
+        add.style.setProperty('--cart-color', SITE_DEFINITION.cartColors[state]);
+        add.disabled = busy || Boolean(saved);
+        add.textContent = saved ? '🛒临时购物车 ✓' : '🛒临时购物车';
+        add.title = CART_GROUPS[state] + ' · ' + (saved ? '已在临时购物车' : '加入临时购物车');
+        $('summary span').textContent = '临时购物车 · ' + items.length + ' 件　' + cartTotal(items);
+      }
       const list = $('main');
       const scroll = list.scrollTop;
       list.replaceChildren();
@@ -4112,29 +4168,31 @@ legend {
       selection();
       void fillLegacyItems();
     }
-    let compactScroll = 0;
-    $('#expand').onclick = (event) => {
-      event.preventDefault();
-      compactScroll = $('main').scrollTop;
-      dialog.append(section);
-      dialog.showModal();
-      render();
-      $('main').scrollTop = 0;
-    };
-    $('#close').onclick = () => dialog.close();
-    dialog.onclose = () => {
-      panel.append(section);
-      render();
-      $('main').scrollTop = compactScroll;
-      $('#expand').focus({ preventScroll: true });
-    };
-    add.onclick = () => {
-      const item = current();
-      panel.open = true;
-      if (!GM_getValue(CART_PREFIX + id)) storeCartItem({ ...item, added: Date.now() });
-      status.textContent = '';
-      render();
-    };
+    if (!embedded) {
+      let compactScroll = 0;
+      $('#expand').onclick = (event) => {
+        event.preventDefault();
+        compactScroll = $('main').scrollTop;
+        dialog.append(section);
+        dialog.showModal();
+        render();
+        $('main').scrollTop = 0;
+      };
+      $('#close').onclick = () => dialog.close();
+      dialog.onclose = () => {
+        panel.append(section);
+        render();
+        $('main').scrollTop = compactScroll;
+        $('#expand').focus({ preventScroll: true });
+      };
+      add.onclick = () => {
+        const item = current();
+        panel.open = true;
+        if (!GM_getValue(CART_PREFIX + id)) storeCartItem({ ...item, added: Date.now() });
+        status.textContent = '';
+        render();
+      };
+    }
     $('#all').onchange = () => {
       selected.clear();
       if ($('#all').checked) items.filter(selectable).forEach((item) => selected.add(item.id));
@@ -4197,7 +4255,7 @@ legend {
           done++;
           if (done < batch.length) await new Promise((resolve) => setTimeout(resolve, 600));
         }
-        status.textContent = '已处理 ' + done + ' 件，请在正式购物车核对数量。';
+        status.textContent = '已处理 ' + done + (embedded ? ' 件，请刷新本页核对正式购物车。' : ' 件，请在正式购物车核对数量。');
       } catch (error) {
         status.textContent = '已确认 ' + done + ' 件，停止于「' + batch[done].title + '」：' + error.message;
       } finally {
@@ -4205,6 +4263,13 @@ legend {
         render();
       }
     };
+    window.addEventListener('focus', () => { if (!busy) render(); });
+    if (embedded) {
+      if (embedded.recommendation) embedded.recommendation.before(host);
+      else embedded.body.append(host);
+      render();
+      return;
+    }
     const saved = GM_getValue(CART_PREFIX + id);
     if (saved) updateCartItem(saved, current());
     render();
@@ -4225,7 +4290,6 @@ legend {
     window.addEventListener('scroll', positionCart, { passive: true });
     const observer = new ResizeObserver(positionCart);
     for (const node of [content, ...headers]) observer.observe(node);
-    window.addEventListener('focus', () => { if (!busy) render(); });
   }
 
   function isCirclePage(url) {
@@ -4579,6 +4643,10 @@ legend {
   }
 
   function main() {
+    if (/^\/clipboard\/(?:index\.php)?$/u.test(window.location.pathname)) {
+      installClipboardCart();
+      return;
+    }
     if (isCirclePage(new URL(window.location.href))) {
       installCircleFilters();
       return;
@@ -4617,6 +4685,7 @@ legend {
       circleEventLabel,
       cartStatus,
       cartPresentation,
+      needsCartPresentation,
       cartTotal,
       nativeCartButton,
       readCartItem,
