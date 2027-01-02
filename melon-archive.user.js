@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.7.0
+// @version      2.7.1
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -103,6 +103,9 @@
     rowSelector: '.item-detail .table-wrapper tr',
     releaseDateSelector: '.item-metas-wrap .product-info__release-date',
     cartCount: '.g-nav-cart .cart-label',
+    cartContent: '#contents',
+    cartReserve: '.btn-cart-reserve:not(#oneclick-item-cart)',
+    cartColors: { stock: '#FFC541', reserve: '#40DAE2', sold: '#D1D5DB', unknown: '#EDEADA' },
     cartStock: '.item-metas-wrap .product-info__inventory-status__text',
     cartNotes: '.item-header .item-notes, .item-meta3 .rank-labels, .product-info__release-info',
     cartForm: 'form#form_product',
@@ -224,8 +227,15 @@
 }
 
 .melon-archive-button--local-cart {
-  background: #17654b;
-  color: white;
+  margin-left: auto;
+  background: var(--cart-color);
+  color: var(--melon-archive-action-text);
+}
+
+.melon-archive-button--local-cart:disabled {
+  opacity: 1;
+  cursor: default;
+  box-shadow: inset 0 0 0 1px #0002;
 }
 
 .melon-archive-button--purchase {
@@ -3646,11 +3656,6 @@ legend {
       };
 
       buttonGroup.append(copyButton, downloadButton);
-      try {
-        installLocalCart(product, buttonGroup);
-      } catch (error) {
-        console.warn('[Melon Archive] 临时购物车不可用', error);
-      }
       if (settings.enablePurchaseRecords && isDoujinProduct) {
         buttonGroup.append(purchaseButton, purchaseEditButton);
         window.addEventListener(ARCHIVE_CHANGED_EVENT, (event) => {
@@ -3695,6 +3700,11 @@ legend {
 
       container.append(buttonGroup);
       anchor.after(container);
+      try {
+        installLocalCart(product, buttonGroup);
+      } catch (error) {
+        console.warn('[Melon Archive] 临时购物车不可用', error);
+      }
       if (settings.showFieldButtons) {
         updateFieldButtons();
         const fieldButtonElements = fieldButtons.map(({ button }) => button);
@@ -3733,12 +3743,13 @@ legend {
     const stock = page.querySelector(site.cartStock)?.textContent ?? '';
     const form = page.querySelector(site.cartForm);
     const action = form?.querySelector(site.cartSubmit)?.value || '';
+    const reserve = form?.querySelector(site.cartReserve) ? '予約商品' : '';
     const notes = [...page.querySelectorAll(site.cartNotes)].map((el) => el.textContent).join(' ');
     const price = normalizeSpaces(page.querySelector(site.priceSelector)?.textContent).replace(/[,￥¥円\s]/gu, '');
     return {
       id: url.searchParams.get('product_id'), path: url.pathname, title,
       price: /^\d+$/u.test(price) ? Number(price) : null,
-      status: cartStatus(stock, action + ' ' + (form?.textContent ?? ''), notes),
+      status: cartStatus(stock, action + ' ' + (form?.textContent ?? ''), reserve + notes),
     };
   }
 
@@ -3868,32 +3879,36 @@ legend {
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `
       <style>
-        :host { all:initial; position:fixed; top:22vh; right:12px; z-index:10001;
+        :host { all:initial; display:block; width:min(252px,100%); margin:6px 0 0 auto;
           color:#233932; font:13px/1.5 system-ui,sans-serif; }
+        :host([data-docked]) { position:fixed; top:22vh; right:10px; z-index:10001;
+          width:var(--cart-width); margin:0; }
         details { background:white; border:1px solid #ccded6; border-radius:12px;
           box-shadow:0 6px 26px #183e3021; overflow:hidden; }
-        details[open] { width:min(310px,92vw); max-height:74vh; overflow:auto; }
-        summary { cursor:pointer; font-weight:700; padding:11px 14px; background:#edf8f2;
+        details[open] { max-height:74vh; overflow:auto; }
+        summary { cursor:pointer; font-weight:700; padding:9px 10px; background:#edf8f2;
           position:sticky; top:0; color:#15563d; }
-        main { padding:0 12px; max-height:39vh; overflow:auto; }
-        h4, .row, .sum, nav { display:flex; align-items:center; gap:7px; }
+        main { padding:0 9px; max-height:40vh; overflow:auto; }
+        h4, .sum, nav { display:flex; align-items:center; gap:7px; }
         h4 { margin:10px 0 3px; color:#17654b; }
         h4.reserve { color:#965700; } h4.sold, h4.unknown { color:#626963; }
         b { margin-left:auto; font-variant-numeric:tabular-nums; }
-        .row { border-bottom:1px solid #edf0ee; padding:7px 0; }
+        .row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:2px 6px;
+          align-items:baseline; border-bottom:1px solid #edf0ee; padding:7px 0; }
+        .row button { padding:0 3px; font-size:16px; line-height:1; }
+        .row span { grid-column:2; text-align:right; font-weight:600; font-variant-numeric:tabular-nums; }
         a { color:#205d4b; text-decoration:none; }
         a:hover { text-decoration:underline; }
-        .row a { flex:1; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2;
-          -webkit-box-orient:vertical; overflow:hidden; }
+        .row a { overflow-wrap:anywhere; white-space:normal; line-height:1.45; }
         input { margin:0; accent-color:#197453; }
         button { font:inherit; border:none; background:none; cursor:pointer; color:#285f50; padding:3px; }
         button:disabled { opacity:.5; cursor:default; }
         button:hover:enabled { text-decoration:underline; }
-        footer { padding:10px 12px; border-top:1px solid #dae6de; }
+        footer { padding:8px 9px; border-top:1px solid #dae6de; }
         .sum { font-size:14px; font-weight:bold; }
-        nav { justify-content:space-between; margin-top:6px; font-size:12px; }
+        nav { flex-wrap:wrap; gap:4px; justify-content:space-between; margin-top:6px; font-size:12px; }
         .danger { color:#9f473b; }
-        #send { width:100%; margin-top:7px; padding:8px; border-radius:6px; background:#17654b; color:white; }
+        #send { box-sizing:border-box; width:100%; margin-top:7px; padding:8px; border-radius:6px; background:#17654b; color:white; }
         output { display:block; color:#845021; overflow-wrap:anywhere; }
       </style>
       <details open><summary></summary><main></main>
@@ -3904,7 +3919,7 @@ legend {
         <nav><button id="restore">恢复上次清空</button><button class="danger" id="clear">清空临时购物车</button></nav>
       </footer></details>`;
     const $ = (selector) => root.querySelector(selector);
-    const add = createButton('加入临时购物车', 'local-cart');
+    const add = createButton('🛒临时购物车', 'local-cart');
     const selected = new Set();
     const panel = $('details');
     const status = $('output');
@@ -3926,9 +3941,12 @@ legend {
       for (const key of selected) {
         if (!items.some((item) => item.id === key && selectable(item))) selected.delete(key);
       }
-      const saved = items.some((item) => item.id === id);
-      add.disabled = busy || saved;
-      add.title = add.textContent = saved ? '✓ 已在临时购物车' : '加入临时购物车';
+      const saved = items.find((item) => item.id === id);
+      const state = saved?.status ?? current().status;
+      add.style.setProperty('--cart-color', SITE_DEFINITION.cartColors[state]);
+      add.disabled = busy || Boolean(saved);
+      add.textContent = saved ? '🛒临时购物车 ✓' : '🛒临时购物车';
+      add.title = CART_GROUPS[state] + ' · ' + (saved ? '已在临时购物车' : '加入临时购物车');
       $('summary').textContent = '临时购物车 · ' + items.length + ' 件　' + cartTotal(items);
       const list = $('main');
       const scroll = list.scrollTop;
@@ -3970,7 +3988,9 @@ legend {
             GM_deleteValue(CART_PREFIX + item.id);
             render();
           };
-          row.append(box, link, item.price == null ? '待确认' : formatArchiveCurrency(item.price), remove);
+          const price = document.createElement('span');
+          price.textContent = item.price == null ? '待确认' : formatArchiveCurrency(item.price);
+          row.append(box, link, remove, price);
           list.append(row);
         }
       }
@@ -4060,10 +4080,19 @@ legend {
     const saved = GM_getValue(CART_PREFIX + id);
     if (saved) updateCartItem(saved, current());
     render();
-    panel.open = items.length > 0 && window.innerWidth >= 1150;
-    window.addEventListener('focus', () => { if (!busy) render(); });
     group.append(add);
-    document.body.append(host);
+    group.after(host);
+    const content = document.querySelector(SITE_DEFINITION.cartContent) ?? group.parentElement;
+    function positionCart() {
+      const space = Math.floor(document.documentElement.clientWidth - content.getBoundingClientRect().right - 22);
+      host.toggleAttribute('data-docked', space >= 220);
+      host.style.setProperty('--cart-width', Math.min(252, Math.max(220, space)) + 'px');
+    }
+    positionCart();
+    panel.open = items.length > 0 && host.hasAttribute('data-docked');
+    window.addEventListener('resize', positionCart);
+    new ResizeObserver(positionCart).observe(content);
+    window.addEventListener('focus', () => { if (!busy) render(); });
   }
 
   function isCirclePage(url) {
