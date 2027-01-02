@@ -9,6 +9,7 @@ const {
   cachedEvent,
   circleEventLabel,
   cartStatus,
+  cartPresentation,
   cartTotal,
   nativeCartButton,
   readCartItem,
@@ -653,4 +654,20 @@ test('native cart only accepts ordinary add buttons in the product POST form', (
   button.value = 'カートに入れる';
   button.closest = () => ({ id: 'oneclick-item-cart' });
   assert.equal(nativeCartButton(form, url), null);
+});
+
+test('cart byline follows archive formatting without duplicating the title or genre', () => {
+  const url = new URL('https://www.melonbooks.co.jp/detail/detail.php?product_id=1');
+  const product = { rawTitle: 'タイトル', info: { イベント: 'コミックマーケット109',
+    サークル名: '社団 (作品数：2)', 作家名: '著者', ジャンル: 'オリジナル' } };
+  const page = { querySelector: (selector) => selector.startsWith('meta')
+    ? { getAttribute: () => '/cover.jpg' } : null };
+  assert.deepEqual(cartPresentation(page, url, product), {
+    byline: '(C109) [社団 (著者)]', cover: 'https://www.melonbooks.co.jp/cover.jpg',
+  });
+  const fallback = { querySelector: (selector) => ({ getAttribute: (name) =>
+    selector.startsWith('meta') ? 'javascript:void(0)' : name === 'data-src' ? '/fallback.jpg' : null }) };
+  assert.deepEqual(cartPresentation(fallback, url, { info: {} }), {
+    byline: '', cover: 'https://www.melonbooks.co.jp/fallback.jpg',
+  });
 });
