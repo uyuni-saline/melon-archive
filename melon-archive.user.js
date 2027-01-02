@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.5.0
+// @version      2.6.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -3751,15 +3751,23 @@ legend {
 
   function rememberEvent(productId, info) {
     const eventFull = pickField(info, 'イベント', '初出イベント');
-    const entry = { productId, eventFull, checkedAt: Date.now() };
-    return databasePut('events', entry).catch(() => {}).then(() => eventFull);
+    const publicationDate = normalizeIsoDate(pickField(info, '発行日'));
+    const entry = { productId, eventFull, publicationDate, checkedAt: Date.now() };
+    return databasePut('events', entry).catch(() => {}).then(() => entry);
   }
 
   function cachedEvent(product, cache, now = Date.now()) {
-    const saved = product?.titleParts?.eventFull || product?.titleParts?.event;
-    if (saved) return saved;
-    if (cache?.eventFull) return cache.eventFull;
-    return cache && now - cache.checkedAt < NO_EVENT_TTL ? '' : null;
+    const eventFull = product?.titleParts?.eventFull || product?.titleParts?.event || cache?.eventFull || '';
+    const publicationDate = product?.details?.publicationDate || cache?.publicationDate || null;
+    // A missing key identifies pre-2.6 entries; null means we checked the date.
+    const fresh = cache && now - cache.checkedAt < NO_EVENT_TTL;
+    const complete = Boolean((eventFull && publicationDate) || (fresh && cache.publicationDate !== undefined));
+    return { eventFull, publicationDate, complete };
+  }
+
+  function circleEventLabel({ eventFull, publicationDate } = {}) {
+    const date = normalizeIsoDate(publicationDate)?.replaceAll('-', '/');
+    return [normalizeEventName(eventFull || ''), date].filter(Boolean).join(' · ');
   }
 
   async function fetchCircleEvent(url, signal) {
@@ -3782,16 +3790,17 @@ legend {
     return rememberEvent(id, product.info);
   }
 
-  function showCircleEvent(card, eventFull) {
+  function showCircleEvent(card, data) {
     const old = card.querySelector('.melon-archive-event');
     const link = card.querySelector(SITE_DEFINITION.circleTitle)?.closest('a');
-    const short = normalizeEventName(eventFull);
+    const short = circleEventLabel(data);
+    const tooltip = [data?.eventFull, data?.publicationDate && '発行日：' + data.publicationDate].filter(Boolean).join(' · ');
     if (!short || !link) {
       old?.remove();
       card.querySelector('.melon-archive-spacer')?.classList.remove('melon-archive-spacer');
       return;
     }
-    if (old?.title === eventFull && old.nextElementSibling === link) return;
+    if (old?.title === tooltip && old.nextElementSibling === link) return;
     old?.remove();
     const previous = link.previousElementSibling;
     if (previous?.tagName === 'P' && previous.style.opacity === '0') {
@@ -3799,7 +3808,7 @@ legend {
     }
     const label = document.createElement('div');
     label.className = 'melon-archive-event';
-    label.title = eventFull;
+    label.title = tooltip;
     label.textContent = short;
     link.before(label);
   }
@@ -3808,13 +3817,13 @@ legend {
     const tracked = new Map();
     const results = new Map();
     const pending = new Map();
-    const local = new Map();
+    const queued = new Set();
     let nextStart = 0;
     const visible = (id) => [...tracked.values()].some((item) => item.near && item.id === id);
     const pump = () => {
       if (!toggle.checked || pending.size >= 2 || document.hidden) return;
       const item = [...tracked.values()].find(({ near, id }) =>
-        near && local.get(id) === null && !pending.has(id) && !results.has(id));
+        near && queued.has(id) && !pending.has(id));
       if (!item) return;
       const { id, url } = item;
       const controller = new AbortController();
@@ -3827,41 +3836,49 @@ legend {
         nextStart = Date.now() + 500;
         const timeout = setTimeout(() => controller.abort('timeout'), 15000);
         try {
-          render(id, await fetchCircleEvent(url, controller.signal));
+          const fetched = await fetchCircleEvent(url, controller.signal);
+          const saved = results.get(id);
+          queued.delete(id);
+          render(id, {
+            eventFull: saved.eventFull || fetched.eventFull,
+            publicationDate: saved.publicationDate || fetched.publicationDate,
+          });
         } finally {
           clearTimeout(timeout);
         }
       };
       resolve().catch(() => {
         // Suppress repeated failures only for this page, never as a 30-day negative result.
-        if (!controller.signal.aborted || controller.signal.reason === 'timeout') results.set(id, '');
+        if (!controller.signal.aborted || controller.signal.reason === 'timeout') queued.delete(id);
       }).finally(() => {
         pending.delete(id);
         pump();
       });
       pump();
     };
-    function render(id, full) {
-      results.set(id, full);
+    function render(id, data) {
+      results.set(id, data);
       for (const [card, entry] of tracked) {
-        if (entry.id === id) showCircleEvent(card, full);
+        if (entry.id === id) showCircleEvent(card, data);
       }
     }
     async function readLocal(id) {
-      local.set(id, 'reading');
+      results.set(id, null);
       const product = await databaseGet('products', 'melonbooks:' + id).catch(() => null);
-      const full = cachedEvent(product, null) ??
-        cachedEvent(null, await databaseGet('events', id).catch(() => null));
-      local.set(id, full);
-      if (full !== null) render(id, full);
-      else pump();
+      let data = cachedEvent(product, null);
+      if (!data.complete) {
+        data = cachedEvent(product, await databaseGet('events', id).catch(() => null));
+      }
+      render(id, data);
+      if (!data.complete) queued.add(id);
+      pump();
     }
     const observer = new IntersectionObserver((changes) => {
       for (const change of changes) {
         const item = tracked.get(change.target);
         if (!item) continue;
         item.near = change.isIntersecting;
-        if (item.near && !local.has(item.id)) void readLocal(item.id);
+        if (item.near && !results.has(item.id)) void readLocal(item.id);
       }
       pump();
     }, { rootMargin: '300px 0px' });
@@ -3872,7 +3889,7 @@ legend {
         if (!cards.has(card) || cards.get(card).id !== item.id) {
           observer.unobserve(card);
           tracked.delete(card);
-          showCircleEvent(card, '');
+          showCircleEvent(card);
         }
       }
       for (const [card, item] of cards) {
@@ -3880,7 +3897,7 @@ legend {
           tracked.set(card, item);
           observer.observe(card);
         }
-        if (results.has(item.id)) showCircleEvent(card, results.get(item.id));
+        if (results.get(item.id)) showCircleEvent(card, results.get(item.id));
       }
       for (const [id, controller] of pending) {
         if (![...tracked.values()].some((item) => item.id === id)) controller.abort();
@@ -3904,24 +3921,27 @@ legend {
           box-shadow: 0 3px 12px #0002; padding: 8px 11px; }
         summary { cursor: pointer; color: #17654b; font-weight: 600; }
         label { display: flex; align-items: center; gap: 6px; margin-top: 7px; cursor: pointer; }
+        label span { margin-left: auto; color: #17654b; font-weight: 600; }
+        label span:empty { display: none; }
         input { margin: 0; accent-color: #16835f; }
         @media (max-width: 600px) { :host { right: 4px; font-size: 12px; } }
       </style>
       <details open>
         <summary>快速筛选</summary>
-        <label><input type="checkbox" checked>隐藏電子書籍</label>
-        <label><input type="checkbox" checked>隐藏過去作まとめ買い</label>
-        <label><input type="checkbox" checked>折叠同作品的其他版本</label>
-        <label style="border-top:1px solid #d4dfdb;padding-top:7px"><input type="checkbox">显示展会信息</label>
+        <label><input type="checkbox" checked>隐藏電子書籍<span></span></label>
+        <label><input type="checkbox" checked>隐藏まとめ買い<span></span></label>
+        <label><input type="checkbox" checked>折叠同作品的其他版本<span></span></label>
+        <label style="border-top:1px solid #d4dfdb;padding-top:7px"><input type="checkbox">显示展会和発行日</label>
       </details>`;
     const [ebooks, bundles, fold, events] = root.querySelectorAll('input');
+    const counters = root.querySelectorAll('label span');
     events.checked = GM_getValue(SHOW_EVENTS_KEY, true);
     const updateEvents = createCircleEvents(events);
     GM_addStyle(`
       ${SITE_DEFINITION.circleList} > li.melon-archive-filtered { display: none !important; }
       ${SITE_DEFINITION.circleList} > li.melon-archive-ordered { order: var(--ma-order); }
       #contents .item-meta .melon-archive-spacer { display: none !important; }
-      #contents .item-meta .melon-archive-event { width: fit-content; max-width: 100%; margin: 0 auto;
+      #contents .item-meta .melon-archive-event { width: fit-content; max-width: 100%; margin: 0 auto 0 0; text-align: left; align-self: flex-start;
         padding: 0 6px; box-sizing: border-box; background: #e1f5e9; color: #17654b; border-radius: 4px;
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.4 system-ui,sans-serif; }
       #contents .melon-archive-versions { display: block; margin: 5px auto; padding: 4px 8px;
@@ -3931,6 +3951,7 @@ legend {
     const expanded = new Set();
     const refresh = () => {
       const eventCards = new Map();
+      const counts = [0, 0, 0];
       for (const list of document.querySelectorAll(SITE_DEFINITION.circleList)) {
         const entries = [];
         const hidden = new Set();
@@ -3941,7 +3962,11 @@ legend {
           const title = card.querySelector(SITE_DEFINITION.circleTitle);
           if (!title) continue;
           const ebook = card.querySelector(SITE_DEFINITION.circleCategory);
-          if ((ebooks.checked && ebook) || (bundles.checked && title.textContent.includes('過去作まとめ買い'))) {
+          const hideEbook = ebooks.checked && ebook;
+          const hideBundle = bundles.checked && title.textContent.includes('まとめ買い');
+          if (hideEbook) counts[0]++;
+          if (hideBundle) counts[1]++;
+          if (hideEbook || hideBundle) {
             hidden.add(card);
           } else if (fold.checked && !ebook) {
             const entry = readCircleBook(card, title, index);
@@ -3952,7 +3977,10 @@ legend {
           const [primary, ...others] = group;
           const open = expanded.has(key);
           controls.set(primary.card, { key, open, count: others.length });
-          if (!open) for (const other of others) hidden.add(other.card);
+          if (!open) {
+            counts[2] += others.length;
+            for (const other of others) hidden.add(other.card);
+          }
           // Negative flex order keeps the placeholders last without moving storefront nodes.
           const first = Math.min(...group.map((item) => item.index));
           const start = (first - cards.length) * cards.length;
@@ -4001,6 +4029,9 @@ legend {
           };
         }
       }
+      counters.forEach((counter, index) => {
+        counter.textContent = counts[index] ? String(counts[index]) : '';
+      });
       updateEvents(eventCards);
     };
     fold.addEventListener('change', () => expanded.clear());
@@ -4049,6 +4080,7 @@ legend {
       isCirclePage,
       circleVersionGroups,
       cachedEvent,
+      circleEventLabel,
       extractProduct,
       insertIssueDate,
       mergeProductRecords,
