@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.7.1
+// @version      2.8.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -103,9 +103,11 @@
     rowSelector: '.item-detail .table-wrapper tr',
     releaseDateSelector: '.item-metas-wrap .product-info__release-date',
     cartCount: '.g-nav-cart .cart-label',
+    cartHeader: '#g-header, .g-header_nav_primary, .g-nav-cart, .header_belt_penetration',
+    cartCover: '.item-img .slider figure:not(.slick-cloned) img, .main_image img, .item-main img',
     cartContent: '#contents',
     cartReserve: '.btn-cart-reserve:not(#oneclick-item-cart)',
-    cartColors: { stock: '#FFC541', reserve: '#40DAE2', sold: '#D1D5DB', unknown: '#EDEADA' },
+    cartColors: { stock: '#FFC541', reserve: '#40DAE2', sold: '#FFBABA', unknown: '#EDEADA' },
     cartStock: '.item-metas-wrap .product-info__inventory-status__text',
     cartNotes: '.item-header .item-notes, .item-meta3 .rank-labels, .product-info__release-info',
     cartForm: 'form#form_product',
@@ -3738,7 +3740,24 @@ legend {
     return 'unknown';
   }
 
-  function readCartItem(page, url, title) {
+  function cartPresentation(page, url, product) {
+    const byline = buildTitle({ info: product.info }, { includeGenre: false });
+    const image = page.querySelector(SITE_DEFINITION.cartCover);
+    const sources = [
+      page.querySelector('meta[property="og:image"]')?.getAttribute('content'),
+      image?.getAttribute('data-src'), image?.getAttribute('data-lazy'), image?.getAttribute('src'),
+    ];
+    for (const source of sources) {
+      if (!source) continue;
+      try {
+        const cover = new URL(source, url);
+        if (cover.protocol === 'https:') return { byline, cover: cover.href };
+      } catch { /* Try the next image. */ }
+    }
+    return { byline, cover: null };
+  }
+
+  function readCartItem(page, url, title, product) {
     const site = SITE_DEFINITION;
     const stock = page.querySelector(site.cartStock)?.textContent ?? '';
     const form = page.querySelector(site.cartForm);
@@ -3748,6 +3767,7 @@ legend {
     const price = normalizeSpaces(page.querySelector(site.priceSelector)?.textContent).replace(/[,￥¥円\s]/gu, '');
     return {
       id: url.searchParams.get('product_id'), path: url.pathname, title,
+      ...(product ? cartPresentation(page, url, product) : {}),
       price: /^\d+$/u.test(price) ? Number(price) : null,
       status: cartStatus(stock, action + ' ' + (form?.textContent ?? ''), reserve + notes),
     };
@@ -3777,7 +3797,8 @@ legend {
   function updateCartItem(item, fresh) {
     const saved = GM_getValue(CART_PREFIX + item.id);
     if (!saved || saved.added !== item.added) return;
-    storeCartItem({ ...saved, ...fresh, price: fresh.price ?? saved.price,
+    storeCartItem({ ...saved, ...fresh, cover: fresh.cover || saved.cover || null,
+      byline: fresh.byline || saved.byline || '', price: fresh.price ?? saved.price,
       status: fresh.status === 'unknown' ? saved.status : fresh.status });
   }
 
@@ -3848,7 +3869,7 @@ legend {
             (canonical && new URL(canonical).searchParams.get('product_id') !== item.id)) return finish('商品页面不匹配');
         const form = page.querySelector(SITE_DEFINITION.cartForm);
         const button = nativeCartButton(form, here);
-        const fresh = readCartItem(page, here, item.title);
+        const fresh = readCartItem(page, here, item.title, extractProduct(SITE_DEFINITION, page));
         updateCartItem(item, fresh);
         if (!button || !button.getClientRects().length || !['stock', 'reserve'].includes(fresh.status)) {
           return finish('无法使用普通加购按钮，请打开商品页核对');
@@ -3872,7 +3893,7 @@ legend {
   }
 
   function installLocalCart(product, group) {
-    const current = () => readCartItem(document, new URL(window.location.href), product.rawTitle);
+    const current = () => readCartItem(document, new URL(window.location.href), product.rawTitle, product);
     const id = current().id;
     const host = document.createElement('aside');
     host.id = 'melon-archive-local-cart';
@@ -3881,13 +3902,14 @@ legend {
       <style>
         :host { all:initial; display:block; width:min(252px,100%); margin:6px 0 0 auto;
           color:#233932; font:13px/1.5 system-ui,sans-serif; }
-        :host([data-docked]) { position:fixed; top:22vh; right:10px; z-index:10001;
+        :host([data-docked]) { position:fixed; top:var(--cart-top); right:10px; z-index:10001;
           width:var(--cart-width); margin:0; }
         details { background:white; border:1px solid #ccded6; border-radius:12px;
           box-shadow:0 6px 26px #183e3021; overflow:hidden; }
-        details[open] { max-height:74vh; overflow:auto; }
+        details[open] { max-height:82dvh; overflow:auto; }
+        :host([data-docked]) details[open] { max-height:calc(100dvh - var(--cart-top) - 16px); }
         summary { cursor:pointer; font-weight:700; padding:9px 10px; background:#edf8f2;
-          position:sticky; top:0; color:#15563d; }
+          position:sticky; top:0; color:#15563d; z-index:1; }
         main { padding:0 9px; max-height:40vh; overflow:auto; }
         h4, .sum, nav { display:flex; align-items:center; gap:7px; }
         h4 { margin:10px 0 3px; color:#17654b; }
@@ -3899,7 +3921,37 @@ legend {
         .row span { grid-column:2; text-align:right; font-weight:600; font-variant-numeric:tabular-nums; }
         a { color:#205d4b; text-decoration:none; }
         a:hover { text-decoration:underline; }
-        .row a { overflow-wrap:anywhere; white-space:normal; line-height:1.45; }
+        .row a { min-width:0; line-height:1.45; }
+        .row a div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .byline { font-size:12px; color:#64766e; }
+        .book { font-weight:600; }
+        #expand { float:right; font-size:16px; padding:0 2px; line-height:1.2; }
+        dialog { box-sizing:border-box; width:min(1160px,94vw); max-width:96vw; height:88dvh;
+          max-height:94dvh; margin:auto; padding:0; border:none; border-radius:16px;
+          background:#f5f8f6; color:inherit; font:inherit; }
+        dialog::backdrop { background:#0b211d88; }
+        dialog[open], dialog section { display:flex; flex-direction:column; min-height:0; }
+        dialog section { flex:1; }
+        header { display:flex; justify-content:space-between; align-items:center; padding:12px 20px;
+          font-size:17px; font-weight:700; background:white; border-bottom:1px solid #dae6de; }
+        dialog main { flex:1; min-height:0; max-height:none; padding:0 18px 18px;
+          display:grid; grid-template-columns:repeat(auto-fill,minmax(min(185px,100%),1fr));
+          gap:12px; align-content:start; }
+        dialog h4 { grid-column:1/-1; font-size:15px; }
+        dialog .row { min-width:0; background:white; border:1px solid #dae6de; border-radius:10px;
+          padding:10px; align-items:center; gap:8px; }
+        dialog .row a { grid-column:1/-1; grid-row:1; }
+        dialog .row span { grid-row:2; text-align:center; }
+        dialog .row button { grid-column:3; grid-row:2; font-size:20px; }
+        dialog .row input { grid-column:1; grid-row:2; width:16px; height:16px; }
+        .cover { display:grid; grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr); place-items:center; aspect-ratio:3/4; margin-bottom:8px;
+          background:#eef2ef; border-radius:6px; color:#667670; }
+        .cover img { width:100%; height:100%; min-height:0; object-fit:contain; }
+        dialog footer { background:white; display:flex; align-items:center; gap:10px 18px;
+          flex-wrap:wrap; padding:12px 18px; max-height:28dvh; overflow:auto; }
+        dialog footer nav { gap:12px; margin:0; }
+        dialog footer #send { width:auto; padding:9px 16px; margin:0 0 0 auto; }
+        dialog footer output:empty { display:none; }
         input { margin:0; accent-color:#197453; }
         button { font:inherit; border:none; background:none; cursor:pointer; color:#285f50; padding:3px; }
         button:disabled { opacity:.5; cursor:default; }
@@ -3911,22 +3963,80 @@ legend {
         #send { box-sizing:border-box; width:100%; margin-top:7px; padding:8px; border-radius:6px; background:#17654b; color:white; }
         output { display:block; color:#845021; overflow-wrap:anywhere; }
       </style>
-      <details open><summary></summary><main></main>
+      <details><summary><button id="expand" title="放大购物车" aria-label="放大购物车">⤢</button><span></span></summary>
+      <section><main></main>
       <footer><div class="sum">合计<b></b></div>
         <nav><label><input type="checkbox" id="all"> 全选可购</label>
         <button id="refresh">刷新库存</button><a href="/clipboard/" target="_blank" rel="noopener">正式购物车 ↗</a></nav>
         <button id="send"></button><output role="status"></output>
         <nav><button id="restore">恢复上次清空</button><button class="danger" id="clear">清空临时购物车</button></nav>
-      </footer></details>`;
+      </footer></section></details>
+      <dialog aria-label="临时购物车"><header>临时购物车<button id="close">缩小 ↙</button></header></dialog>`;
     const $ = (selector) => root.querySelector(selector);
     const add = createButton('🛒临时购物车', 'local-cart');
     const selected = new Set();
     const panel = $('details');
+    const dialog = $('dialog');
+    const section = $('section');
     const status = $('output');
     let busy = false;
     let items = [];
     const selectable = (item) => ['stock', 'reserve'].includes(item.status) && item.price != null;
     const checked = () => items.filter((item) => selectable(item) && selected.has(item.id));
+    const attempted = new Set();
+    let loading = false;
+    async function fillLegacyItems() {
+      if (loading) return;
+      loading = true;
+      try {
+        while ((dialog.open || panel.open) && !busy && !document.hidden) {
+          const item = items.find((entry) => entry.byline === undefined && !attempted.has(entry.id));
+          if (!item) break;
+          attempted.add(item.id);
+          try {
+            const url = cartUrl(item);
+            const detail = await fetchDetailPage(url, AbortSignal.timeout(15000));
+            const extra = cartPresentation(detail.page, url, detail.product);
+            const saved = GM_getValue(CART_PREFIX + item.id);
+            if (saved?.added === item.added && saved.byline === undefined) {
+              storeCartItem({ ...saved, ...extra });
+              const visible = items.find((entry) => entry.id === item.id && entry.added === item.added);
+              const link = $('main a[data-id="' + item.id + '"]');
+              if (visible && link) fillLink(link, Object.assign(visible, extra));
+            }
+          } catch { /* Keep the original item available; retry on the next visit. */ }
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      } finally {
+        loading = false;
+      }
+    }
+    panel.addEventListener('toggle', fillLegacyItems);
+    document.addEventListener('visibilitychange', fillLegacyItems);
+    function fillLink(link, item) {
+      link.replaceChildren();
+      link.title = [item.byline, item.title].filter(Boolean).join('\n');
+      if (dialog.open) {
+        const cover = document.createElement('div');
+        cover.className = 'cover';
+        if (item.cover) {
+          const image = document.createElement('img');
+          image.loading = 'lazy';
+          image.alt = item.title;
+          image.onerror = () => { cover.textContent = '封面加载失败'; };
+          image.src = item.cover;
+          cover.append(image);
+        } else cover.textContent = '暂无封面';
+        link.append(cover);
+      }
+      const byline = document.createElement('div');
+      byline.className = 'byline';
+      byline.textContent = item.byline || '—';
+      const book = document.createElement('div');
+      book.className = 'book';
+      book.textContent = item.title;
+      link.append(byline, book);
+    }
     function selection() {
       const chosen = checked();
       const count = items.filter(selectable).length;
@@ -3947,7 +4057,7 @@ legend {
       add.disabled = busy || Boolean(saved);
       add.textContent = saved ? '🛒临时购物车 ✓' : '🛒临时购物车';
       add.title = CART_GROUPS[state] + ' · ' + (saved ? '已在临时购物车' : '加入临时购物车');
-      $('summary').textContent = '临时购物车 · ' + items.length + ' 件　' + cartTotal(items);
+      $('summary span').textContent = '临时购物车 · ' + items.length + ' 件　' + cartTotal(items);
       const list = $('main');
       const scroll = list.scrollTop;
       list.replaceChildren();
@@ -3975,7 +4085,8 @@ legend {
             selection();
           };
           const link = document.createElement('a');
-          link.title = link.textContent = item.title;
+          link.dataset.id = item.id;
+          fillLink(link, item);
           link.target = '_blank';
           link.rel = 'noopener';
           link.href = cartUrl(item).href;
@@ -3999,7 +4110,24 @@ legend {
       $('#clear').disabled = $('#refresh').disabled = busy || !items.length;
       $('#restore').disabled = busy || !GM_getValue(CART_BACKUP, []).length;
       selection();
+      void fillLegacyItems();
     }
+    let compactScroll = 0;
+    $('#expand').onclick = (event) => {
+      event.preventDefault();
+      compactScroll = $('main').scrollTop;
+      dialog.append(section);
+      dialog.showModal();
+      render();
+      $('main').scrollTop = 0;
+    };
+    $('#close').onclick = () => dialog.close();
+    dialog.onclose = () => {
+      panel.append(section);
+      render();
+      $('main').scrollTop = compactScroll;
+      $('#expand').focus({ preventScroll: true });
+    };
     add.onclick = () => {
       const item = current();
       panel.open = true;
@@ -4041,7 +4169,7 @@ legend {
           try {
             const url = cartUrl(item);
             const { page, product: detail } = await fetchDetailPage(url, AbortSignal.timeout(15000));
-            const fresh = readCartItem(page, url, detail.rawTitle);
+            const fresh = readCartItem(page, url, detail.rawTitle, detail);
             if (fresh.status === 'unknown' || fresh.price == null) failed++;
             updateCartItem(item, fresh);
           } catch {
@@ -4083,15 +4211,20 @@ legend {
     group.append(add);
     group.after(host);
     const content = document.querySelector(SITE_DEFINITION.cartContent) ?? group.parentElement;
+    const headers = [...document.querySelectorAll(SITE_DEFINITION.cartHeader)];
     function positionCart() {
+      const bottom = Math.max(0, ...headers.map((node) => node.getBoundingClientRect().bottom));
+      host.style.setProperty('--cart-top', Math.ceil(bottom) + 10 + 'px');
       const space = Math.floor(document.documentElement.clientWidth - content.getBoundingClientRect().right - 22);
-      host.toggleAttribute('data-docked', space >= 220);
+      host.toggleAttribute('data-docked', space >= 220 && bottom < window.innerHeight - 140);
       host.style.setProperty('--cart-width', Math.min(252, Math.max(220, space)) + 'px');
     }
     positionCart();
     panel.open = items.length > 0 && host.hasAttribute('data-docked');
     window.addEventListener('resize', positionCart);
-    new ResizeObserver(positionCart).observe(content);
+    window.addEventListener('scroll', positionCart, { passive: true });
+    const observer = new ResizeObserver(positionCart);
+    for (const node of [content, ...headers]) observer.observe(node);
     window.addEventListener('focus', () => { if (!busy) render(); });
   }
 
@@ -4483,6 +4616,7 @@ legend {
       cachedEvent,
       circleEventLabel,
       cartStatus,
+      cartPresentation,
       cartTotal,
       nativeCartButton,
       readCartItem,
