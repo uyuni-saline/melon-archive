@@ -7,6 +7,7 @@ const {
   buildTitle,
   isCirclePage,
   cachedEvent,
+  circleEventLabel,
   extractProduct,
   circleVersionGroups,
   buildTitleParts,
@@ -71,15 +72,31 @@ test('edition ranking prefers an available book, then standard edition, price an
   assert.deepEqual(rank(), [0, 2, 3, 1]);
 });
 
-test('event cache prefers owned metadata and expires only confirmed missing events', () => {
-  const now = 40 * 86400000;
-  const missing = { eventFull: '', checkedAt: 0 };
-  const found = { eventFull: 'コミックマーケット109', checkedAt: 0 };
-  assert.equal(cachedEvent({ titleParts: { event: 'C108' } }, found, now), 'C108');
-  assert.equal(cachedEvent(null, found, now), found.eventFull);
-  assert.equal(cachedEvent(null, missing, 29 * 86400000), '');
-  assert.equal(cachedEvent(null, missing, 30 * 86400000), null);
-  assert.equal(cachedEvent(null, null, now), null);
+test('circle labels combine normalized event and publication date independently', () => {
+  const eventFull = 'コミックマーケット109';
+  const publicationDate = '2026-12-30';
+  assert.equal(circleEventLabel({ eventFull, publicationDate }), 'C109 · 2026/12/30');
+  assert.equal(circleEventLabel({ publicationDate }), '2026/12/30');
+  assert.equal(circleEventLabel({ eventFull, publicationDate: '未定' }), 'C109');
+  assert.equal(circleEventLabel({}), '');
+});
+
+test('circle cache keeps partial data visible while refreshing legacy or expired entries', () => {
+  const day = 86400000;
+  const legacy = { eventFull: 'C109', checkedAt: 0 };
+  const dated = { ...legacy, publicationDate: '2026-12-30' };
+  const owned = { titleParts: { event: 'C108' } };
+  assert.equal(cachedEvent(null, legacy, day).complete, false);
+  assert.equal(circleEventLabel(cachedEvent(null, legacy, day)), 'C109');
+  assert.equal(cachedEvent(null, dated, 40 * day).complete, true);
+  assert.equal(circleEventLabel(cachedEvent(owned, dated)), 'C108 · 2026/12/30');
+  assert.equal(cachedEvent({ ...owned, details: dated }, null).complete, true);
+  for (const entry of [{ ...dated, eventFull: '' }, { ...legacy, publicationDate: null },
+    { ...legacy, eventFull: '', publicationDate: null }]) {
+    assert.equal(cachedEvent(null, entry, 29 * day).complete, true);
+    assert.equal(cachedEvent(null, entry, 30 * day).complete, false);
+  }
+  assert.equal(cachedEvent(null, null).complete, false);
 });
 
 test('detached product table reads an event link without using the circle page title', () => {
