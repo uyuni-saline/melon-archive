@@ -6,6 +6,8 @@ const assert = require('node:assert/strict');
 const {
   buildTitle,
   isCirclePage,
+  isFilterPage,
+  isSoldOutCard,
   cachedEvent,
   circleEventLabel,
   cartStatus,
@@ -735,4 +737,27 @@ test('native recommendation actions require an exact product, variant, status an
   attrs['data-quantity'] = '1';
   link.href = 'https://www.melonbooks.co.jp/detail/detail.php?product_id=999';
   assert.equal(nativeCardButton(page, item, '2644346'), null);
+});
+
+test('search results and valid circle pages share the quick filters', () => {
+  const matches = (path) => isFilterPage(new URL(path, 'https://www.melonbooks.co.jp'));
+  assert.ok(matches('/search/search.php?mode=search&name=abc&p=2'));
+  assert.ok(matches('/circle/index.php?circle_id=27695'));
+  assert.equal(matches('/circle/index.php'), false);
+  assert.equal(matches('/search/search.php.bak'), false);
+  assert.equal(matches('https://example.org/search/search.php'), false);
+});
+
+test('sold-out filtering uses inventory messages, not missing purchase controls', () => {
+  const matches = (texts, resale = false) => isSoldOutCard({
+    querySelector: () => resale ? {} : null,
+    querySelectorAll: () => texts.map((textContent) => ({ textContent })),
+  });
+  assert.ok(matches(['売り切れ', '※こちらは通販在庫です。']));
+  assert.ok(matches([], true));
+  assert.ok(matches(['再販希望']));
+  assert.equal(matches(['特典', 'サンプル カート']), false);
+  assert.equal(matches(['予約', '好評受付中']), false);
+  assert.equal(matches(['※こちらは通販在庫です。']), false);
+  assert.equal(matches([]), false);
 });
