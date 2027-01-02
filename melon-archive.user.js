@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.9.0
+// @version      2.10.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -103,6 +103,9 @@
     titleSelector: '.page-header',
     rowSelector: '.item-detail .table-wrapper tr',
     releaseDateSelector: '.item-metas-wrap .product-info__release-date',
+    previewRoot: '.pswp',
+    galleryOpen: '.pswp.pswp--open, .pswp[aria-hidden="false"]',
+    cardAction: 'a.to_cart:is(.cart,.reserve)[data-product_id][data-product_class_id]',
     cartCount: '.g-nav-cart .cart-label',
     clipboardBody: '#contents .my-page',
     clipboardRecommendations: '#rt_rwd_cart_auto1',
@@ -116,7 +119,7 @@
     cartStock: '.item-metas-wrap .product-info__inventory-status__text',
     cartNotes: '.item-header .item-notes, .item-meta3 .rank-labels, .product-info__release-info',
     cartForm: 'form#form_product',
-    cartSubmit: '.btn-cart:not(#oneclick-item-cart) input.cart[type="submit"]',
+    cartSubmit: ':is(.btn-cart,.btn-cart-reserve):not(#oneclick-item-cart) input[type="submit"]',
     priceSelector: '.item-metas-wrap .item-meta3 .price--value',
     fieldPanelSelector: '.item-metas-wrap .item-meta3',
     favoriteActionSelector: '.item-metas-wrap .fav-button',
@@ -3824,6 +3827,32 @@ legend {
       status: fresh.status === 'unknown' ? saved.status : fresh.status });
   }
 
+  function galleryIsOpen(hash, page) {
+    const params = new URLSearchParams(hash.replace(/^#/u, ''));
+    return (params.has('gid') && /^\d+$/u.test(params.get('pid'))) ||
+      Boolean(page.querySelector(SITE_DEFINITION.galleryOpen));
+  }
+
+  function nativeCartCount(page) {
+    const raw = page.querySelector(SITE_DEFINITION.cartCount)?.textContent.trim();
+    if (raw === '') return 0;
+    return /^\d+$/u.test(raw) ? Number(raw) : null;
+  }
+
+  function nativeCardButton(page, item, classId) {
+    if (!/^[1-9]\d*$/u.test(classId) || !['stock', 'reserve'].includes(item.status)) return null;
+    const reserve = item.status === 'reserve';
+    return [...page.querySelectorAll(SITE_DEFINITION.cardAction)].find((link) => {
+      const quantity = link.getAttribute('data-quantity');
+      return link.getAttribute('data-product_id') === item.id &&
+        link.getAttribute('data-product_class_id') === classId &&
+        (quantity == null || quantity === '1') &&
+        link.classList.contains(reserve ? 'reserve' : 'cart') &&
+        link.textContent.trim() === (reserve ? '予約' : 'カート') &&
+        getSiteDefinition(link.href) && new URL(link.href).searchParams.get('product_id') === item.id;
+    }) ?? null;
+  }
+
   function nativeCartButton(form, url) {
     if (!form || form.method.toLowerCase() !== 'post' || form.target && form.target !== '_self') return null;
     const action = new URL(form.getAttribute('action') || url.href, url);
@@ -3832,7 +3861,7 @@ legend {
     const button = form.querySelector(SITE_DEFINITION.cartSubmit);
     if (!button || button.form !== form || button.disabled || button.closest('#oneclick-item-cart') ||
         button.hasAttribute('formaction') || button.hasAttribute('formtarget') ||
-        !/^(?:カートに入れる|予約する|予約カートに入れる)$/u.test(button.value.replace(/^[^ぁ-んァ-ヶ一-龠]+/u, '').trim())) return null;
+        !/^(?:カートに入れる|カート|予約する|予約|予約カートに入れる|予約受付中|予約注文する)$/u.test(button.value.replace(/^[^ぁ-んァ-ヶ一-龠]+/u, '').trim())) return null;
     return button;
   }
 
@@ -3847,14 +3876,17 @@ legend {
       frame.tabIndex = -1;
       frame.setAttribute('aria-hidden', 'true');
       frame.title = '加入正式购物车';
-      const count = (page) => {
-        const raw = page.querySelector(SITE_DEFINITION.cartCount)?.textContent.trim();
-        return /^\d+$/u.test(raw) ? Number(raw) : null;
-      };
+      let viaCard = false;
+      let verifying = false;
+      let settled = false;
+      let checks = 0;
+      let nextCheck;
       let previousCount;
       let clicked = false;
       let poll;
       const finish = (error) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         clearInterval(poll);
         frame.onload = null;
@@ -3862,24 +3894,55 @@ legend {
         if (error) reject(new Error(error));
         else resolve();
       };
-      const timer = setTimeout(() => finish(clicked ? '提交结果不明，请核对正式购物车' : '商品页加载超时'), 20000);
+      let timer = setTimeout(() => finish('商品页加载超时'), 20000);
+      const confirmed = (page) => {
+        if (previousCount == null || nativeCartCount(page) !== previousCount + 1) return false;
+        const body = page.querySelector(SITE_DEFINITION.clipboardBody);
+        if (!body || body.querySelector('.error, .alert-danger')) return false;
+        return [...body.querySelectorAll('a[href*="product_id="]')].some((link) => {
+          if (link.closest('.top-recent, .rt-recommend, .item-list, .to_cart')) return false;
+          const product = new URL(link.getAttribute('href'), url);
+          return getSiteDefinition(product) && product.searchParams.get('product_id') === item.id;
+        });
+      };
+      // A successful AJAX action need not navigate or update the visible badge.
+      // Check the cart read-only; never click a second time after an uncertain result.
+      const verify = async () => {
+        if (settled || previousCount == null || verifying || checks >= 3 || Date.now() < nextCheck) return;
+        verifying = true;
+        checks++;
+        try {
+          const response = await fetch('/clipboard/', {
+            mode: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(3500),
+          });
+          if (!response.ok || !/^\/clipboard\/(?:index\.php)?$/u.test(new URL(response.url).pathname)) return;
+          const template = document.createElement('template');
+          template.innerHTML = await response.text();
+          if (confirmed(template.content)) finish();
+        } catch { /* Continue observing native feedback until the timeout. */ }
+        finally {
+          verifying = false;
+          nextCheck = Date.now() + 2400;
+        }
+      };
       const check = () => {
-        const page = frame.contentDocument;
+        if (settled) return;
+        void verify();
+        const page = viaCard ? document : frame.contentDocument;
         if (!page) return;
         const here = new URL(page.URL);
         if (here.origin !== url.origin) return;
-        const increased = previousCount != null && count(page) === previousCount + 1;
-        if (/^\/clipboard\/(?:index\.php)?$/u.test(here.pathname)) {
-          const match = [...page.querySelectorAll('a[href*="product_id="]')].some((link) =>
-            link.closest('tr, .cart-item, .cart_item, .cart-product') &&
-            new URL(link.href).searchParams.get('product_id') === item.id);
-          if (increased && match && !page.querySelector('.error, .alert-danger')) finish();
+        if (!viaCard && /^\/clipboard\/(?:index\.php)?$/u.test(here.pathname)) {
+          if (confirmed(page)) finish();
           return;
         }
-        if (here.searchParams.get('product_id') !== item.id) return;
+        if (!viaCard && here.searchParams.get('product_id') !== item.id) return;
+        const increased = previousCount != null && nativeCartCount(page) === previousCount + 1;
+        if (increased && !page.querySelector('.alert-danger')) return finish();
+        if (viaCard) return;
         const notice = [...page.querySelectorAll('[role="alert"], [role="dialog"], .modal, .lity-content, .swal2-popup')]
           .some((node) => node.getClientRects().length && /カートに(?:商品を)?(?:追加しました|入れました|入りました)/u.test(node.innerText));
-        if (notice || increased) finish();
+        if (notice) finish();
       };
       frame.onload = () => {
         if (clicked) return check();
@@ -3893,7 +3956,11 @@ legend {
         const button = nativeCartButton(form, here);
         const fresh = readCartItem(page, here, item.title, extractProduct(SITE_DEFINITION, page));
         updateCartItem(item, fresh);
-        if (!button || !button.getClientRects().length || !['stock', 'reserve'].includes(fresh.status)) {
+        const classId = form?.querySelector('[name="product_class_id"]')?.value;
+        previousCount = nativeCartCount(page);
+        const card = previousCount != null && nativeCartCount(document) === previousCount
+          ? nativeCardButton(document, item, classId) : null;
+        if (!form || (!card && !button?.getClientRects().length) || !['stock', 'reserve'].includes(fresh.status)) {
           return finish('无法使用普通加购按钮，请打开商品页核对');
         }
         if (fresh.price == null || fresh.price !== item.price || fresh.status !== item.status) {
@@ -3901,13 +3968,24 @@ legend {
         }
         const quantity = form.querySelector('[name="quantity"]');
         if (quantity) quantity.value = '1';
-        if (!quantity || quantity.value !== '1' || quantity.disabled || form.querySelector('select:not([name="quantity"]), input[type="radio"], input[type="checkbox"]')) {
+        if ((!card && (!quantity || quantity.value !== '1' || quantity.disabled)) ||
+            form.querySelector('select:not([name="quantity"]), input[type="radio"], input[type="checkbox"]')) {
           return finish('请在商品页手动选择规格或数量');
         }
-        previousCount = count(page);
+        viaCard = Boolean(card);
         clicked = true;
+        clearTimeout(timer);
+        timer = setTimeout(() => finish('提交结果不明，请核对正式购物车'), 15000);
+        nextCheck = Date.now() + 1500;
         poll = setInterval(check, 300);
-        button.click();
+        if (viaCard) {
+          // Let the site's delegated handlers run, but suppress the detail-link navigation.
+          const preventNavigation = (event) => {
+            if (card.contains(event.target)) event.preventDefault();
+          };
+          window.addEventListener('click', preventNavigation);
+          try { card.click(); } finally { window.removeEventListener('click', preventNavigation); }
+        } else button.click();
       };
       frame.src = url.href;
       document.body.append(frame);
@@ -3934,14 +4012,20 @@ legend {
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `
       <style>
-        :host { all:initial; display:block; width:min(252px,100%); margin:6px 0 0 auto;
+        :host { all:initial; display:block; width:min(252px,100%); margin:6px auto 0 0;
           color:#233932; font:13px/1.5 system-ui,sans-serif; }
-        :host([data-docked]) { position:fixed; top:var(--cart-top); right:10px; z-index:10001;
+        :host([data-docked]) { position:fixed; top:var(--cart-top); left:10px; z-index:10001;
           width:var(--cart-width); margin:0; }
         details { background:white; border:1px solid #ccded6; border-radius:12px;
           box-shadow:0 6px 26px #183e3021; overflow:hidden; }
         details[open] { max-height:82dvh; overflow:auto; }
-        :host([data-docked]) details[open] { max-height:calc(100dvh - var(--cart-top) - 16px); }
+        :host([data-preview]) { display:none !important; }
+        :host([data-docked]) details[open] { box-sizing:border-box; height:calc(100dvh - var(--cart-top) - 10px);
+          max-height:none; display:flex; flex-direction:column; }
+        :host([data-docked]) details[open]::details-content { display:contents; }
+        :host([data-docked]) details[open] section { display:flex; flex-direction:column; flex:1; min-height:0; }
+        :host([data-docked]) details[open] main { flex:1; min-height:60px; max-height:none; }
+        :host([data-docked]) details[open] footer { flex:none; }
         summary { cursor:pointer; font-weight:700; padding:9px 10px; background:#edf8f2;
           position:sticky; top:0; color:#15563d; z-index:1; }
         main { padding:0 9px; max-height:40vh; overflow:auto; }
@@ -4280,10 +4364,22 @@ legend {
     function positionCart() {
       const bottom = Math.max(0, ...headers.map((node) => node.getBoundingClientRect().bottom));
       host.style.setProperty('--cart-top', Math.ceil(bottom) + 10 + 'px');
-      const space = Math.floor(document.documentElement.clientWidth - content.getBoundingClientRect().right - 22);
+      const space = Math.floor(content.getBoundingClientRect().left - 22);
       host.toggleAttribute('data-docked', space >= 220 && bottom < window.innerHeight - 140);
       host.style.setProperty('--cart-width', Math.min(252, Math.max(220, space)) + 'px');
     }
+    function syncPreview() {
+      const active = galleryIsOpen(window.location.hash, document);
+      host.toggleAttribute('data-preview', active);
+      if (active && dialog.open) dialog.close();
+    }
+    window.addEventListener('hashchange', syncPreview);
+    window.addEventListener('pageshow', syncPreview);
+    const previewObserver = new MutationObserver(syncPreview);
+    for (const gallery of document.querySelectorAll(SITE_DEFINITION.previewRoot)) {
+      previewObserver.observe(gallery, { attributes: true, attributeFilter: ['class', 'aria-hidden'] });
+    }
+    syncPreview();
     positionCart();
     panel.open = items.length > 0 && host.hasAttribute('data-docked');
     window.addEventListener('resize', positionCart);
@@ -4688,6 +4784,9 @@ legend {
       needsCartPresentation,
       cartTotal,
       nativeCartButton,
+      nativeCartCount,
+      nativeCardButton,
+      galleryIsOpen,
       readCartItem,
       extractProduct,
       insertIssueDate,
