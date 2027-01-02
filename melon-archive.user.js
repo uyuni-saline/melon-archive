@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.11.0
+// @version      2.12.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -239,18 +239,6 @@
 .melon-archive-button--download {
   color: var(--melon-archive-action-text);
   background: var(--melon-archive-download-color);
-}
-
-.melon-archive-button--local-cart {
-  margin-left: auto;
-  background: var(--cart-color);
-  color: var(--melon-archive-action-text);
-}
-
-.melon-archive-button--local-cart:disabled {
-  opacity: 1;
-  cursor: default;
-  box-shadow: inset 0 0 0 1px #0002;
 }
 
 .melon-archive-button--purchase {
@@ -4017,20 +4005,27 @@ legend {
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `
       <style>
-        :host { all:initial; display:block; width:min(252px,100%); margin:6px auto 0 0;
+        :host { all:initial; display:block; width:min(252px,100%); margin:6px 0 0 auto;
           color:#233932; font:13px/1.5 system-ui,sans-serif; }
-        :host([data-docked]) { position:fixed; top:var(--cart-top); left:10px; z-index:10001;
+        :host([data-docked]) { position:fixed; top:var(--cart-top); right:10px; z-index:10001;
           width:var(--cart-width); margin:0; }
-        details { background:white; border:1px solid #ccded6; border-radius:12px;
+        .compact { background:white; border:1px solid #ccded6; border-radius:12px;
           box-shadow:0 6px 26px #183e3021; overflow:hidden; }
-        details[open] { max-height:82dvh; overflow:auto; }
+        details[open] { max-height:72dvh; overflow:auto; }
         :host([data-preview]) { display:none !important; }
-        :host([data-docked]) details[open] { box-sizing:border-box; height:calc(100dvh - var(--cart-top) - 28px);
+        :host([data-docked]) details[open] { box-sizing:border-box; height:calc(100dvh - var(--cart-top) - 28px - 60px);
           max-height:none; display:flex; flex-direction:column; }
         :host([data-docked]) details[open]::details-content { display:contents; }
         :host([data-docked]) details[open] section { display:flex; flex-direction:column; flex:1; min-height:0; }
         :host([data-docked]) details[open] main { flex:1; min-height:60px; max-height:none; }
-        :host([data-docked]) details[open] footer { flex:none; }
+        .action { box-sizing:border-box; padding:9px 0; display:flex; justify-content:center; flex:none; }
+        #add { width:200px; max-width:100%; height:40px; border-radius:7px; padding:0;
+          font-weight:700; background:var(--cart-color); color:#213631; white-space:nowrap; }
+        #add:disabled { opacity:1; box-shadow:inset 0 0 0 1px #0002; }
+        #add:hover:enabled { text-decoration:none; filter:brightness(.95); }
+        .compact .row { grid-template-columns:minmax(0,1fr) auto; }
+        .compact .row span { grid-column:1; }
+        dialog .row span { grid-column:1/3; }
         summary { cursor:pointer; font-weight:700; padding:9px 10px; background:#edf8f2;
           position:sticky; top:0; color:#15563d; z-index:1; }
         main { padding:0 9px; max-height:40vh; overflow:auto; }
@@ -4090,17 +4085,23 @@ legend {
         article.gallery main { overflow:visible; padding-top:12px; }
         article.gallery footer { max-height:none; overflow:visible; }
       </style>
-      <details><summary><button id="expand" title="放大购物车" aria-label="放大购物车">⤢</button><span></span></summary>
+      <div class="compact"><details><summary><button id="expand" title="放大购物车" aria-label="放大购物车">⤢</button><span></span></summary>
       <section><main></main>
       <footer><div class="sum">合计<b></b></div>
         <nav><label><input type="checkbox" id="all"> 全选可购</label>
         <button id="refresh">刷新库存</button><a href="/clipboard/" target="_blank" rel="noopener">正式购物车 ↗</a></nav>
         <button id="send"></button><output role="status"></output>
         <nav><button id="restore">恢复上次清空</button><button class="danger" id="clear">清空临时购物车</button></nav>
-      </footer></section></details>
+      </footer></section></details></div>
       <dialog class="gallery" aria-label="临时购物车"><header>临时购物车<button id="close">缩小 ↙</button></header></dialog>`;
     const $ = (selector) => root.querySelector(selector);
-    const add = createButton('🛒临时购物车', 'local-cart');
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.id = 'add';
+    const action = document.createElement('div');
+    action.className = 'action';
+    action.append(add);
+    const compact = $('.compact');
     const selected = new Set();
     const panel = $('details');
     const dialog = $('dialog');
@@ -4112,13 +4113,16 @@ legend {
       const heading = document.createElement('header');
       heading.textContent = '🛒 临时购物车';
       gallery.append(heading, section);
-      panel.remove();
+      compact.remove();
       dialog.remove();
       root.append(gallery);
       const reload = $('nav a');
       reload.textContent = '刷新本页 ↻';
       reload.target = '_self';
       reload.href = window.location.href;
+    } else {
+      $('footer').remove();
+      compact.append(action);
     }
     let busy = false;
     let items = [];
@@ -4199,8 +4203,8 @@ legend {
         const state = saved?.status ?? current().status;
         add.style.setProperty('--cart-color', SITE_DEFINITION.cartColors[state]);
         add.disabled = busy || Boolean(saved);
-        add.textContent = saved ? '🛒临时购物车 ✓' : '🛒临时购物车';
-        add.title = CART_GROUPS[state] + ' · ' + (saved ? '已在临时购物车' : '加入临时购物车');
+        add.textContent = (saved ? '✓ 已在临时购物车' : '🛒 加入临时购物车') + ' · ' + CART_GROUPS[state];
+        add.title = add.textContent;
         $('summary span').textContent = '临时购物车 · ' + items.length + ' 件　' + cartTotal(items);
       }
       const list = $('main');
@@ -4219,16 +4223,19 @@ legend {
         for (const item of members) {
           const row = document.createElement('div');
           row.className = 'row';
-          const box = document.createElement('input');
-          box.type = 'checkbox';
-          box.setAttribute('aria-label', '选择 ' + item.title);
-          box.checked = selected.has(item.id);
-          box.disabled = busy || !selectable(item);
-          box.onchange = () => {
-            if (box.checked) selected.add(item.id);
-            else selected.delete(item.id);
-            selection();
-          };
+          if (embedded) {
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.setAttribute('aria-label', '选择 ' + item.title);
+            box.checked = selected.has(item.id);
+            box.disabled = busy || !selectable(item);
+            box.onchange = () => {
+              if (box.checked) selected.add(item.id);
+              else selected.delete(item.id);
+              selection();
+            };
+            row.append(box);
+          }
           const link = document.createElement('a');
           link.dataset.id = item.id;
           fillLink(link, item);
@@ -4246,15 +4253,17 @@ legend {
           };
           const price = document.createElement('span');
           price.textContent = item.price == null ? '待确认' : formatArchiveCurrency(item.price);
-          row.append(box, link, remove, price);
+          row.append(link, remove, price);
           list.append(row);
         }
       }
       list.scrollTop = scroll;
-      $('.sum b').textContent = cartTotal(items);
-      $('#clear').disabled = $('#refresh').disabled = busy || !items.length;
-      $('#restore').disabled = busy || !GM_getValue(CART_BACKUP, []).length;
-      selection();
+      if (embedded) {
+        $('.sum b').textContent = cartTotal(items);
+        $('#clear').disabled = $('#refresh').disabled = busy || !items.length;
+        $('#restore').disabled = busy || !GM_getValue(CART_BACKUP, []).length;
+        selection();
+      }
       void fillLegacyItems();
     }
     if (!embedded) {
@@ -4262,7 +4271,7 @@ legend {
       $('#expand').onclick = (event) => {
         event.preventDefault();
         compactScroll = $('main').scrollTop;
-        dialog.append(section);
+        dialog.append(section, action);
         dialog.showModal();
         render();
         $('main').scrollTop = 0;
@@ -4270,90 +4279,92 @@ legend {
       $('#close').onclick = () => dialog.close();
       dialog.onclose = () => {
         panel.append(section);
+        compact.append(action);
         render();
         $('main').scrollTop = compactScroll;
         $('#expand').focus({ preventScroll: true });
       };
       add.onclick = () => {
         const item = current();
-        panel.open = true;
         if (!GM_getValue(CART_PREFIX + id)) storeCartItem({ ...item, added: Date.now() });
-        status.textContent = '';
         render();
       };
     }
-    $('#all').onchange = () => {
-      selected.clear();
-      if ($('#all').checked) items.filter(selectable).forEach((item) => selected.add(item.id));
-      render();
-    };
-    $('#clear').onclick = (event) => {
-      if (!event.isTrusted || busy) return;
-      const snapshot = cartItems();
-      if (!snapshot.length || !window.confirm('确认清空临时购物车中的 ' + snapshot.length + ' 件商品？网站正式购物车不受影响。')) return;
-      GM_setValue(CART_BACKUP, snapshot);
-      for (const item of snapshot) GM_deleteValue(CART_PREFIX + item.id);
-      status.textContent = '已清空，可恢复上一次清空的商品。';
-      render();
-    };
-    $('#restore').onclick = () => {
-      for (const item of GM_getValue(CART_BACKUP, [])) {
-        if (!GM_getValue(CART_PREFIX + item.id)) storeCartItem(item);
-      }
-      GM_deleteValue(CART_BACKUP);
-      status.textContent = '已恢复，未覆盖现有商品。';
-      render();
-    };
-    $('#refresh').onclick = async () => {
-      busy = true;
-      selected.clear();
-      render();
-      let failed = 0;
-      try {
-        for (const [index, item] of items.entries()) {
-          status.textContent = '刷新中 ' + (index + 1) + '/' + items.length;
-          if (index) await new Promise((done) => setTimeout(done, 500));
-          try {
-            const url = cartUrl(item);
-            const { page, product: detail } = await fetchDetailPage(url, AbortSignal.timeout(15000));
-            const fresh = readCartItem(page, url, detail.rawTitle, detail);
-            if (fresh.status === 'unknown' || fresh.price == null) failed++;
-            updateCartItem(item, fresh);
-          } catch {
-            failed++;
+    function bindCartManagement() {
+      $('#all').onchange = () => {
+        selected.clear();
+        if ($('#all').checked) items.filter(selectable).forEach((item) => selected.add(item.id));
+        render();
+      };
+      $('#clear').onclick = (event) => {
+        if (!event.isTrusted || busy) return;
+        const snapshot = cartItems();
+        if (!snapshot.length || !window.confirm('确认清空临时购物车中的 ' + snapshot.length + ' 件商品？网站正式购物车不受影响。')) return;
+        GM_setValue(CART_BACKUP, snapshot);
+        for (const item of snapshot) GM_deleteValue(CART_PREFIX + item.id);
+        status.textContent = '已清空，可恢复上一次清空的商品。';
+        render();
+      };
+      $('#restore').onclick = () => {
+        for (const item of GM_getValue(CART_BACKUP, [])) {
+          if (!GM_getValue(CART_PREFIX + item.id)) storeCartItem(item);
+        }
+        GM_deleteValue(CART_BACKUP);
+        status.textContent = '已恢复，未覆盖现有商品。';
+        render();
+      };
+      $('#refresh').onclick = async () => {
+        busy = true;
+        selected.clear();
+        render();
+        let failed = 0;
+        try {
+          for (const [index, item] of items.entries()) {
+            status.textContent = '刷新中 ' + (index + 1) + '/' + items.length;
+            if (index) await new Promise((done) => setTimeout(done, 500));
+            try {
+              const url = cartUrl(item);
+              const { page, product: detail } = await fetchDetailPage(url, AbortSignal.timeout(15000));
+              const fresh = readCartItem(page, url, detail.rawTitle, detail);
+              if (fresh.status === 'unknown' || fresh.price == null) failed++;
+              updateCartItem(item, fresh);
+            } catch {
+              failed++;
+            }
           }
+          status.textContent = failed ? failed + ' 件未完整刷新，缺失信息保留原值。' : '价格和库存已刷新。';
+        } finally {
+          busy = false;
+          render();
         }
-        status.textContent = failed ? failed + ' 件未完整刷新，缺失信息保留原值。' : '价格和库存已刷新。';
-      } finally {
-        busy = false;
+      };
+      $('#send').onclick = async (event) => {
+        const batch = checked();
+        if (!event.isTrusted || busy || !batch.length) return;
+        if (!window.confirm('将勾选的 ' + batch.length + ' 件商品各 1 件加入网站正式购物车？合计 ' + cartTotal(batch) + '。')) return;
+        busy = true;
         render();
-      }
-    };
-    $('#send').onclick = async (event) => {
-      const batch = checked();
-      if (!event.isTrusted || busy || !batch.length) return;
-      if (!window.confirm('将勾选的 ' + batch.length + ' 件商品各 1 件加入网站正式购物车？合计 ' + cartTotal(batch) + '。')) return;
-      busy = true;
-      render();
-      let done = 0;
-      try {
-        for (const item of batch) {
-          status.textContent = '正在加入 ' + (done + 1) + '/' + batch.length + '：' + item.title;
-          selected.delete(item.id);
-          await sendToNativeCart(item);
-          done++;
-          if (done < batch.length) await new Promise((resolve) => setTimeout(resolve, 600));
+        let done = 0;
+        try {
+          for (const item of batch) {
+            status.textContent = '正在加入 ' + (done + 1) + '/' + batch.length + '：' + item.title;
+            selected.delete(item.id);
+            await sendToNativeCart(item);
+            done++;
+            if (done < batch.length) await new Promise((resolve) => setTimeout(resolve, 600));
+          }
+          status.textContent = '已处理 ' + done + ' 件，请刷新本页核对正式购物车。';
+        } catch (error) {
+          status.textContent = '已确认 ' + done + ' 件，停止于「' + batch[done].title + '」：' + error.message;
+        } finally {
+          busy = false;
+          render();
         }
-        status.textContent = '已处理 ' + done + (embedded ? ' 件，请刷新本页核对正式购物车。' : ' 件，请在正式购物车核对数量。');
-      } catch (error) {
-        status.textContent = '已确认 ' + done + ' 件，停止于「' + batch[done].title + '」：' + error.message;
-      } finally {
-        busy = false;
-        render();
-      }
-    };
+      };
+    }
     window.addEventListener('focus', () => { if (!busy) render(); });
     if (embedded) {
+      bindCartManagement();
       if (embedded.recommendation) embedded.recommendation.before(host);
       else embedded.body.append(host);
       render();
@@ -4362,7 +4373,6 @@ legend {
     const saved = GM_getValue(CART_PREFIX + id);
     if (saved) updateCartItem(saved, current());
     render();
-    group.append(add);
     group.after(host);
     const content = document.querySelector(SITE_DEFINITION.cartContent) ?? group.parentElement;
     const headers = [...document.querySelectorAll(SITE_DEFINITION.cartHeader)];
@@ -4376,7 +4386,7 @@ legend {
         }));
         host.style.setProperty('--cart-top', Math.ceil(bottom) + 10 + 'px');
       }
-      const space = Math.floor(content.getBoundingClientRect().left - 22);
+      const space = Math.floor(document.documentElement.clientWidth - content.getBoundingClientRect().right - 22);
       host.toggleAttribute('data-docked', space >= 220 && bottom < window.innerHeight - 140);
       host.style.setProperty('--cart-width', Math.min(252, Math.max(220, space)) + 'px');
     }
@@ -4393,7 +4403,7 @@ legend {
     }
     syncPreview();
     positionCart();
-    panel.open = items.length > 0 && host.hasAttribute('data-docked');
+    panel.open = false;
     window.addEventListener('resize', positionCart);
     const observer = new ResizeObserver(positionCart);
     for (const node of headers) observer.observe(node);
