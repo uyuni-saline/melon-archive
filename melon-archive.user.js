@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.12.0
+// @version      2.12.1
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -4025,7 +4025,7 @@ legend {
         #add:hover:enabled { text-decoration:none; filter:brightness(.95); }
         .compact .row { grid-template-columns:minmax(0,1fr) auto; }
         .compact .row span { grid-column:1; }
-        dialog .row span { grid-column:1/3; }
+        .compact footer { display:none; }
         summary { cursor:pointer; font-weight:700; padding:9px 10px; background:#edf8f2;
           position:sticky; top:0; color:#15563d; z-index:1; }
         main { padding:0 9px; max-height:40vh; overflow:auto; }
@@ -4055,7 +4055,8 @@ legend {
         .gallery main { flex:1; min-height:0; max-height:none; padding:0 18px 18px;
           display:grid; grid-template-columns:repeat(auto-fill,minmax(min(185px,100%),1fr));
           gap:12px; align-content:start; }
-        .gallery h4 { grid-column:1/-1; font-size:15px; }
+        .gallery h4 { grid-column:1/-1; font-size:15px; flex-wrap:wrap; }
+        .gallery h4 b { margin-left:3px; padding-left:10px; border-left:1px solid #ccded6; }
         .gallery .row { min-width:0; background:white; border:1px solid #dae6de; border-radius:10px;
           padding:10px; align-items:center; gap:8px; }
         .gallery .row a { grid-column:1/-1; grid-row:1; }
@@ -4121,7 +4122,6 @@ legend {
       reload.target = '_self';
       reload.href = window.location.href;
     } else {
-      $('footer').remove();
       compact.append(action);
     }
     let busy = false;
@@ -4223,7 +4223,7 @@ legend {
         for (const item of members) {
           const row = document.createElement('div');
           row.className = 'row';
-          if (embedded) {
+          if (embedded || dialog.open) {
             const box = document.createElement('input');
             box.type = 'checkbox';
             box.setAttribute('aria-label', '选择 ' + item.title);
@@ -4258,7 +4258,7 @@ legend {
         }
       }
       list.scrollTop = scroll;
-      if (embedded) {
+      if (embedded || dialog.open) {
         $('.sum b').textContent = cartTotal(items);
         $('#clear').disabled = $('#refresh').disabled = busy || !items.length;
         $('#restore').disabled = busy || !GM_getValue(CART_BACKUP, []).length;
@@ -4353,7 +4353,8 @@ legend {
             done++;
             if (done < batch.length) await new Promise((resolve) => setTimeout(resolve, 600));
           }
-          status.textContent = '已处理 ' + done + ' 件，请刷新本页核对正式购物车。';
+          status.textContent = '已处理 ' + done + (embedded
+            ? ' 件，请刷新本页核对正式购物车。' : ' 件，请在正式购物车核对数量。');
         } catch (error) {
           status.textContent = '已确认 ' + done + ' 件，停止于「' + batch[done].title + '」：' + error.message;
         } finally {
@@ -4363,8 +4364,8 @@ legend {
       };
     }
     window.addEventListener('focus', () => { if (!busy) render(); });
+    bindCartManagement();
     if (embedded) {
-      bindCartManagement();
       if (embedded.recommendation) embedded.recommendation.before(host);
       else embedded.body.append(host);
       render();
