@@ -10,6 +10,7 @@ const {
   circleEventLabel,
   cartStatus,
   cartPresentation,
+  needsCartPresentation,
   cartTotal,
   nativeCartButton,
   readCartItem,
@@ -670,4 +671,23 @@ test('cart byline follows archive formatting without duplicating the title or ge
   assert.deepEqual(cartPresentation(fallback, url, { info: {} }), {
     byline: '', cover: 'https://www.melonbooks.co.jp/fallback.jpg',
   });
+});
+
+test('cart prefers the displayed cover and repairs legacy sharing notices without rewriting URLs', () => {
+  const url = new URL('https://www.melonbooks.co.jp/detail/detail.php?product_id=4018940');
+  const cover = 'https://melonbooks.akamaized.net/user_data/packages/resize_image.php?image=212001637269.jpg';
+  const notice = cover + '&width=300&width=300&c=1';
+  const page = (src, href, share) => ({
+    querySelector: (selector) => selector.startsWith('meta') ? { getAttribute: () => share } : {
+      getAttribute: (key) => key === 'src' ? src : null,
+      closest: () => ({ getAttribute: () => href }),
+    },
+  });
+  assert.equal(cartPresentation(page(cover, null, notice), url, {}).cover, cover);
+  assert.equal(cartPresentation(page(cover, null, '/share.jpg'), url, {}).cover, cover);
+  assert.equal(cartPresentation(page(null, cover, notice), url, {}).cover, cover);
+  assert.equal(cartPresentation(page(null, null, notice), url, {}).cover, null);
+  assert.equal(needsCartPresentation({ byline: 'A', cover: notice }), true);
+  assert.equal(needsCartPresentation({ byline: 'A', cover }), false);
+  assert.equal(needsCartPresentation({ byline: '', cover: cover + '&c=0' }), false);
 });
