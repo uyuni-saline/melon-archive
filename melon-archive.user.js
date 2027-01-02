@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.10.0
+// @version      2.11.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -11,6 +11,7 @@
 // @match        https://www.melonbooks.co.jp/detail/detail.php*
 // @match        https://www.melonbooks.co.jp/products/detail.php*
 // @match        https://www.melonbooks.co.jp/circle/index.php*
+// @match        https://www.melonbooks.co.jp/search/search.php*
 // @match        https://www.melonbooks.co.jp/clipboard/*
 // @connect      *
 // @grant        GM_addStyle
@@ -90,8 +91,12 @@
   const SITE_DEFINITION = Object.freeze({
     hostnames: ['www.melonbooks.co.jp'],
     paths: ['/detail/detail.php', '/products/detail.php'],
+    searchPath: '/search/search.php',
+    soldState: '.item-meta .item-state, .item-meta .search-item-detail-btn-list',
+    resaleRequest: '.item-meta .resale_request',
     circlePath: '/circle/index.php',
     circleList: '#contents .search-page .item-list > ul',
+    searchList: '#contents .item-list > ul:not(.rt-recommend)',
     circleTitle: '.item-meta .product_title',
     circleCategory: '.item-meta .ancillary_info a[href*="/ebook/list.php"]',
     circleBook: '.item-meta .ancillary_info a[href*="/book/list.php"]',
@@ -4020,7 +4025,7 @@ legend {
           box-shadow:0 6px 26px #183e3021; overflow:hidden; }
         details[open] { max-height:82dvh; overflow:auto; }
         :host([data-preview]) { display:none !important; }
-        :host([data-docked]) details[open] { box-sizing:border-box; height:calc(100dvh - var(--cart-top) - 10px);
+        :host([data-docked]) details[open] { box-sizing:border-box; height:calc(100dvh - var(--cart-top) - 28px);
           max-height:none; display:flex; flex-direction:column; }
         :host([data-docked]) details[open]::details-content { display:contents; }
         :host([data-docked]) details[open] section { display:flex; flex-direction:column; flex:1; min-height:0; }
@@ -4361,9 +4366,16 @@ legend {
     group.after(host);
     const content = document.querySelector(SITE_DEFINITION.cartContent) ?? group.parentElement;
     const headers = [...document.querySelectorAll(SITE_DEFINITION.cartHeader)];
+    let bottom = 0;
     function positionCart() {
-      const bottom = Math.max(0, ...headers.map((node) => node.getBoundingClientRect().bottom));
-      host.style.setProperty('--cart-top', Math.ceil(bottom) + 10 + 'px');
+      // Preserve the header clearance when scrolling collapses the storefront navigation.
+      if (!bottom || window.scrollY === 0) {
+        bottom = Math.max(0, ...headers.map((node) => {
+          const rect = node.getBoundingClientRect();
+          return Math.max(rect.height, rect.bottom);
+        }));
+        host.style.setProperty('--cart-top', Math.ceil(bottom) + 10 + 'px');
+      }
       const space = Math.floor(content.getBoundingClientRect().left - 22);
       host.toggleAttribute('data-docked', space >= 220 && bottom < window.innerHeight - 140);
       host.style.setProperty('--cart-width', Math.min(252, Math.max(220, space)) + 'px');
@@ -4383,15 +4395,25 @@ legend {
     positionCart();
     panel.open = items.length > 0 && host.hasAttribute('data-docked');
     window.addEventListener('resize', positionCart);
-    window.addEventListener('scroll', positionCart, { passive: true });
     const observer = new ResizeObserver(positionCart);
-    for (const node of [content, ...headers]) observer.observe(node);
+    for (const node of headers) observer.observe(node);
   }
 
   function isCirclePage(url) {
     return SITE_DEFINITION.hostnames.includes(url.hostname) &&
       url.pathname === SITE_DEFINITION.circlePath &&
       /^\d+$/u.test(url.searchParams.get('circle_id') ?? '');
+  }
+
+  function isFilterPage(url) {
+    return isCirclePage(url) || (SITE_DEFINITION.hostnames.includes(url.hostname) &&
+      url.pathname === SITE_DEFINITION.searchPath);
+  }
+
+  function isSoldOutCard(card) {
+    if (card.querySelector(SITE_DEFINITION.resaleRequest)) return true;
+    return [...card.querySelectorAll(SITE_DEFINITION.soldState)].some((node) =>
+      /売り?切れ|完売|在庫(?:なし|無し|切れ)|品切れ|再販希望|販売終了|予約受付終了/u.test(normalizeSpaces(node.textContent)));
   }
 
   function circleEdition(title) {
@@ -4625,15 +4647,18 @@ legend {
         <label><input type="checkbox" checked>隐藏電子書籍<span></span></label>
         <label><input type="checkbox" checked>隐藏まとめ買い<span></span></label>
         <label><input type="checkbox" checked>折叠同作品的其他版本<span></span></label>
+        <label><input type="checkbox">隐藏缺货商品<span></span></label>
         <label style="border-top:1px solid #d4dfdb;padding-top:7px"><input type="checkbox">显示展会和発行日</label>
       </details>`;
-    const [ebooks, bundles, fold, events] = root.querySelectorAll('input');
+    const [ebooks, bundles, fold, sold, events] = root.querySelectorAll('input');
     const counters = root.querySelectorAll('label span');
     events.checked = GM_getValue(SHOW_EVENTS_KEY, true);
     const updateEvents = createCircleEvents(events);
+    const site = SITE_DEFINITION;
+    const listSelector = window.location.pathname === site.searchPath ? site.searchList : site.circleList;
     GM_addStyle(`
-      ${SITE_DEFINITION.circleList} > li.melon-archive-filtered { display: none !important; }
-      ${SITE_DEFINITION.circleList} > li.melon-archive-ordered { order: var(--ma-order); }
+      ${listSelector} > li.melon-archive-filtered { display: none !important; }
+      ${listSelector} > li.melon-archive-ordered { order: var(--ma-order); }
       #contents .item-meta .melon-archive-spacer { display: none !important; }
       #contents .item-meta .melon-archive-event { width: fit-content; max-width: 100%; margin: 0 auto 0 0; text-align: left; align-self: flex-start;
         padding: 0 6px; box-sizing: border-box; background: #e1f5e9; color: #17654b; border-radius: 4px;
@@ -4645,8 +4670,9 @@ legend {
     const expanded = new Set();
     const refresh = () => {
       const eventCards = new Map();
-      const counts = [0, 0, 0];
-      for (const list of document.querySelectorAll(SITE_DEFINITION.circleList)) {
+      const counts = [0, 0, 0, 0];
+      for (const list of document.querySelectorAll(listSelector)) {
+        if (list.closest('.top-recent, .rt-recommend')) continue;
         const entries = [];
         const hidden = new Set();
         const order = new Map();
@@ -4658,9 +4684,11 @@ legend {
           const ebook = card.querySelector(SITE_DEFINITION.circleCategory);
           const hideEbook = ebooks.checked && ebook;
           const hideBundle = bundles.checked && title.textContent.includes('まとめ買い');
+          const hideSold = sold.checked && isSoldOutCard(card);
+          if (hideSold) counts[3]++;
           if (hideEbook) counts[0]++;
           if (hideBundle) counts[1]++;
-          if (hideEbook || hideBundle) {
+          if (hideEbook || hideBundle || hideSold) {
             hidden.add(card);
           } else if (fold.checked && !ebook) {
             const entry = readCircleBook(card, title, index);
@@ -4743,7 +4771,7 @@ legend {
       installClipboardCart();
       return;
     }
-    if (isCirclePage(new URL(window.location.href))) {
+    if (isFilterPage(new URL(window.location.href))) {
       installCircleFilters();
       return;
     }
@@ -4776,6 +4804,8 @@ legend {
       hasBracketedContent,
       inferImageExtension,
       isCirclePage,
+      isFilterPage,
+      isSoldOutCard,
       circleVersionGroups,
       cachedEvent,
       circleEventLabel,
