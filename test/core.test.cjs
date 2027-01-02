@@ -8,6 +8,10 @@ const {
   isCirclePage,
   cachedEvent,
   circleEventLabel,
+  cartStatus,
+  cartTotal,
+  nativeCartButton,
+  readCartItem,
   extractProduct,
   circleVersionGroups,
   buildTitleParts,
@@ -599,4 +603,54 @@ test('inferImageExtension prioritizes MIME type and falls back to URL', () => {
   assert.equal(inferImageExtension('image/webp', 'https://example.com/cover.jpg'), 'webp');
   assert.equal(inferImageExtension('', 'https://example.com/cover.png?size=large'), 'png');
   assert.equal(inferImageExtension('', 'https://example.com/image'), 'jpg');
+});
+
+test('cart uses online inventory, prioritizing sold out over preorder and ordinary add buttons', () => {
+  for (const text of ['在庫なし', '品切れ', '予約受付終了', '完売', '在庫切れ']) {
+    assert.equal(cartStatus(text, 'カートに入れる', '予約商品'), 'sold');
+  }
+  assert.equal(cartStatus('好評受付中', 'カートに入れる'), 'reserve');
+  assert.equal(cartStatus('在庫あり', '予約する'), 'reserve');
+  assert.equal(cartStatus('残りわずか', 'カートに入れる'), 'stock');
+  assert.equal(cartStatus('', '店舗在庫を探す'), 'unknown');
+});
+
+test('cart extracts the tax-inclusive price and preserves the product ID across detail paths', () => {
+  const page = {
+    querySelector: (selector) => {
+      if (selector.includes('price--value')) return { textContent: '1,100\u00a0' };
+      if (selector.includes('inventory-status__text')) return { textContent: '在庫あり' };
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+  for (const path of ['/detail/detail.php', '/products/detail.php']) {
+    const url = new URL('https://www.melonbooks.co.jp' + path + '?product_id=3793272');
+    assert.deepEqual(readCartItem(page, url, '本'), { id: '3793272', path, title: '本', status: 'stock', price: 1100 });
+  }
+});
+
+test('cart totals include sold out items without misrepresenting unavailable prices as free', () => {
+  const items = [{ price: 1100, status: 'stock' }, { price: 770, status: 'sold' }, { price: 2200, status: 'reserve' }];
+  assert.equal(cartTotal(items), '¥4,070');
+  assert.equal(cartTotal([...items, { price: null }]), '¥4,070 + 1件待确认');
+  assert.equal(cartTotal([{ price: null }]), '价格待确认');
+  assert.equal(cartTotal([]), '¥0');
+});
+
+test('native cart only accepts ordinary add buttons in the product POST form', () => {
+  const url = new URL('https://www.melonbooks.co.jp/detail/detail.php?product_id=3793272');
+  let action = '/detail/detail.php?';
+  const form = { method: 'post', getAttribute: () => action, querySelector: () => button };
+  const button = { form, value: ' カートに入れる', closest: () => null, hasAttribute: () => false };
+  assert.equal(nativeCartButton(form, url), button);
+  for (action of ['/bulk/bulk_purchase_detail.php', '/detail/detail.php?product_id=2', 'https://example.com/detail/detail.php']) {
+    assert.equal(nativeCartButton(form, url), null);
+  }
+  action = '/detail/detail.php';
+  button.value = ' 今すぐ購入';
+  assert.equal(nativeCartButton(form, url), null);
+  button.value = 'カートに入れる';
+  button.closest = () => ({ id: 'oneclick-item-cart' });
+  assert.equal(nativeCartButton(form, url), null);
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Melon Archive
 // @namespace    https://github.com/uyuni-saline
-// @version      2.6.0
+// @version      2.7.0
 // @description  在Melonbooks同人商品页生成规范标题、归档图片并管理私人购买记录。
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/melon-archive
@@ -15,6 +15,7 @@
 // @grant        GM_addStyle
 // @grant        GM_deleteValue
 // @grant        GM_getValue
+// @grant        GM_listValues
 // @grant        GM_notification
 // @grant        GM_registerMenuCommand
 // @grant        GM_setClipboard
@@ -101,6 +102,11 @@
     titleSelector: '.page-header',
     rowSelector: '.item-detail .table-wrapper tr',
     releaseDateSelector: '.item-metas-wrap .product-info__release-date',
+    cartCount: '.g-nav-cart .cart-label',
+    cartStock: '.item-metas-wrap .product-info__inventory-status__text',
+    cartNotes: '.item-header .item-notes, .item-meta3 .rank-labels, .product-info__release-info',
+    cartForm: 'form#form_product',
+    cartSubmit: '.btn-cart:not(#oneclick-item-cart) input.cart[type="submit"]',
     priceSelector: '.item-metas-wrap .item-meta3 .price--value',
     fieldPanelSelector: '.item-metas-wrap .item-meta3',
     favoriteActionSelector: '.item-metas-wrap .fav-button',
@@ -215,6 +221,11 @@
 .melon-archive-button--download {
   color: var(--melon-archive-action-text);
   background: var(--melon-archive-download-color);
+}
+
+.melon-archive-button--local-cart {
+  background: #17654b;
+  color: white;
 }
 
 .melon-archive-button--purchase {
@@ -3635,6 +3646,11 @@ legend {
       };
 
       buttonGroup.append(copyButton, downloadButton);
+      try {
+        installLocalCart(product, buttonGroup);
+      } catch (error) {
+        console.warn('[Melon Archive] 临时购物车不可用', error);
+      }
       if (settings.enablePurchaseRecords && isDoujinProduct) {
         buttonGroup.append(purchaseButton, purchaseEditButton);
         window.addEventListener(ARCHIVE_CHANGED_EVENT, (event) => {
@@ -3697,6 +3713,357 @@ legend {
       console.error(`[${SCRIPT_LABEL}] UI injection failed.`, error);
       notify(`按钮注入失败：${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  const CART_PREFIX = 'localCart.v1.';
+  const CART_BACKUP = 'localCartBeforeClear';
+  const CART_GROUPS = { reserve: '预约', stock: '现货', sold: '缺货', unknown: '待确认' };
+
+  function cartStatus(stock, action, notes = '') {
+    const text = normalizeSpaces(stock + ' ' + action).normalize('NFKC');
+    if (/予約(?:受付)?終了|受付終了|在庫(?:なし|無し|切れ|×)|品切|売り切れ|完売|販売終了|入荷通知|再販希望|再入荷希望|売切|通販終了|取扱終了/u.test(text)) return 'sold';
+    if (/好評受付中|予約受付中|予約可能|予約する|予約商品|予約中|予約カート|予約販売|予約可|予約品|^予約(?: |$)/u.test(text) ||
+        /予約受付中|予約商品|予約販売/u.test(notes)) return 'reserve';
+    if (/在庫(?:あり|有|僅|わずか|少|○|△)|残りわずか|カートに入れる/u.test(text)) return 'stock';
+    return 'unknown';
+  }
+
+  function readCartItem(page, url, title) {
+    const site = SITE_DEFINITION;
+    const stock = page.querySelector(site.cartStock)?.textContent ?? '';
+    const form = page.querySelector(site.cartForm);
+    const action = form?.querySelector(site.cartSubmit)?.value || '';
+    const notes = [...page.querySelectorAll(site.cartNotes)].map((el) => el.textContent).join(' ');
+    const price = normalizeSpaces(page.querySelector(site.priceSelector)?.textContent).replace(/[,￥¥円\s]/gu, '');
+    return {
+      id: url.searchParams.get('product_id'), path: url.pathname, title,
+      price: /^\d+$/u.test(price) ? Number(price) : null,
+      status: cartStatus(stock, action + ' ' + (form?.textContent ?? ''), notes),
+    };
+  }
+
+  function cartUrl(item) {
+    if (!SITE_DEFINITION.paths.includes(item.path) || !/^\d+$/u.test(item.id)) throw new Error('无效商品');
+    return new URL(item.path + '?product_id=' + item.id, window.location.origin);
+  }
+
+  function cartTotal(items) {
+    const total = items.reduce((sum, item) => sum + (item.price ?? 0), 0);
+    const unknown = items.filter((item) => item.price == null).length;
+    if (unknown === items.length && unknown) return '价格待确认';
+    return formatArchiveCurrency(total) + (unknown ? ' + ' + unknown + '件待确认' : '');
+  }
+
+  function cartItems() {
+    return GM_listValues().filter((key) => key.startsWith(CART_PREFIX))
+      .map((key) => GM_getValue(key)).filter(Boolean).sort((a, b) => b.added - a.added);
+  }
+
+  function storeCartItem(item) {
+    GM_setValue(CART_PREFIX + item.id, item);
+  }
+
+  function updateCartItem(item, fresh) {
+    const saved = GM_getValue(CART_PREFIX + item.id);
+    if (!saved || saved.added !== item.added) return;
+    storeCartItem({ ...saved, ...fresh, price: fresh.price ?? saved.price,
+      status: fresh.status === 'unknown' ? saved.status : fresh.status });
+  }
+
+  function nativeCartButton(form, url) {
+    if (!form || form.method.toLowerCase() !== 'post' || form.target && form.target !== '_self') return null;
+    const action = new URL(form.getAttribute('action') || url.href, url);
+    if (action.origin !== url.origin || !SITE_DEFINITION.paths.includes(action.pathname) ||
+        (action.searchParams.has('product_id') && action.searchParams.get('product_id') !== url.searchParams.get('product_id'))) return null;
+    const button = form.querySelector(SITE_DEFINITION.cartSubmit);
+    if (!button || button.form !== form || button.disabled || button.closest('#oneclick-item-cart') ||
+        button.hasAttribute('formaction') || button.hasAttribute('formtarget') ||
+        !/^(?:カートに入れる|予約する|予約カートに入れる)$/u.test(button.value.replace(/^[^ぁ-んァ-ヶ一-龠]+/u, '').trim())) return null;
+    return button;
+  }
+
+  // Run the shop's own handlers in a fresh same-origin document, once per item.
+  // Do not replay tokens, submit the form directly or retry an ambiguous result.
+  function sendToNativeCart(item) {
+    const url = cartUrl(item);
+    return new Promise((resolve, reject) => {
+      const frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;left:-2000px;top:0;width:1280px;height:800px;pointer-events:none';
+      frame.setAttribute('sandbox', 'allow-same-origin allow-forms allow-scripts');
+      frame.tabIndex = -1;
+      frame.setAttribute('aria-hidden', 'true');
+      frame.title = '加入正式购物车';
+      const count = (page) => {
+        const raw = page.querySelector(SITE_DEFINITION.cartCount)?.textContent.trim();
+        return /^\d+$/u.test(raw) ? Number(raw) : null;
+      };
+      let previousCount;
+      let clicked = false;
+      let poll;
+      const finish = (error) => {
+        clearTimeout(timer);
+        clearInterval(poll);
+        frame.onload = null;
+        frame.remove();
+        if (error) reject(new Error(error));
+        else resolve();
+      };
+      const timer = setTimeout(() => finish(clicked ? '提交结果不明，请核对正式购物车' : '商品页加载超时'), 20000);
+      const check = () => {
+        const page = frame.contentDocument;
+        if (!page) return;
+        const here = new URL(page.URL);
+        if (here.origin !== url.origin) return;
+        const increased = previousCount != null && count(page) === previousCount + 1;
+        if (/^\/clipboard\/(?:index\.php)?$/u.test(here.pathname)) {
+          const match = [...page.querySelectorAll('a[href*="product_id="]')].some((link) =>
+            link.closest('tr, .cart-item, .cart_item, .cart-product') &&
+            new URL(link.href).searchParams.get('product_id') === item.id);
+          if (increased && match && !page.querySelector('.error, .alert-danger')) finish();
+          return;
+        }
+        if (here.searchParams.get('product_id') !== item.id) return;
+        const notice = [...page.querySelectorAll('[role="alert"], [role="dialog"], .modal, .lity-content, .swal2-popup')]
+          .some((node) => node.getClientRects().length && /カートに(?:商品を)?(?:追加しました|入れました|入りました)/u.test(node.innerText));
+        if (notice || increased) finish();
+      };
+      frame.onload = () => {
+        if (clicked) return check();
+        const page = frame.contentDocument;
+        if (!page || page.URL === 'about:blank') return;
+        const here = new URL(page.URL);
+        const canonical = page.querySelector('link[rel="canonical"]')?.href;
+        if (here.origin !== url.origin || !getSiteDefinition(here) || here.searchParams.get('product_id') !== item.id ||
+            (canonical && new URL(canonical).searchParams.get('product_id') !== item.id)) return finish('商品页面不匹配');
+        const form = page.querySelector(SITE_DEFINITION.cartForm);
+        const button = nativeCartButton(form, here);
+        const fresh = readCartItem(page, here, item.title);
+        updateCartItem(item, fresh);
+        if (!button || !button.getClientRects().length || !['stock', 'reserve'].includes(fresh.status)) {
+          return finish('无法使用普通加购按钮，请打开商品页核对');
+        }
+        if (fresh.price == null || fresh.price !== item.price || fresh.status !== item.status) {
+          return finish('价格或库存状态已变更，请重新确认');
+        }
+        const quantity = form.querySelector('[name="quantity"]');
+        if (quantity) quantity.value = '1';
+        if (!quantity || quantity.value !== '1' || quantity.disabled || form.querySelector('select:not([name="quantity"]), input[type="radio"], input[type="checkbox"]')) {
+          return finish('请在商品页手动选择规格或数量');
+        }
+        previousCount = count(page);
+        clicked = true;
+        poll = setInterval(check, 300);
+        button.click();
+      };
+      frame.src = url.href;
+      document.body.append(frame);
+    });
+  }
+
+  function installLocalCart(product, group) {
+    const current = () => readCartItem(document, new URL(window.location.href), product.rawTitle);
+    const id = current().id;
+    const host = document.createElement('aside');
+    host.id = 'melon-archive-local-cart';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `
+      <style>
+        :host { all:initial; position:fixed; top:22vh; right:12px; z-index:10001;
+          color:#233932; font:13px/1.5 system-ui,sans-serif; }
+        details { background:white; border:1px solid #ccded6; border-radius:12px;
+          box-shadow:0 6px 26px #183e3021; overflow:hidden; }
+        details[open] { width:min(310px,92vw); max-height:74vh; overflow:auto; }
+        summary { cursor:pointer; font-weight:700; padding:11px 14px; background:#edf8f2;
+          position:sticky; top:0; color:#15563d; }
+        main { padding:0 12px; max-height:39vh; overflow:auto; }
+        h4, .row, .sum, nav { display:flex; align-items:center; gap:7px; }
+        h4 { margin:10px 0 3px; color:#17654b; }
+        h4.reserve { color:#965700; } h4.sold, h4.unknown { color:#626963; }
+        b { margin-left:auto; font-variant-numeric:tabular-nums; }
+        .row { border-bottom:1px solid #edf0ee; padding:7px 0; }
+        a { color:#205d4b; text-decoration:none; }
+        a:hover { text-decoration:underline; }
+        .row a { flex:1; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2;
+          -webkit-box-orient:vertical; overflow:hidden; }
+        input { margin:0; accent-color:#197453; }
+        button { font:inherit; border:none; background:none; cursor:pointer; color:#285f50; padding:3px; }
+        button:disabled { opacity:.5; cursor:default; }
+        button:hover:enabled { text-decoration:underline; }
+        footer { padding:10px 12px; border-top:1px solid #dae6de; }
+        .sum { font-size:14px; font-weight:bold; }
+        nav { justify-content:space-between; margin-top:6px; font-size:12px; }
+        .danger { color:#9f473b; }
+        #send { width:100%; margin-top:7px; padding:8px; border-radius:6px; background:#17654b; color:white; }
+        output { display:block; color:#845021; overflow-wrap:anywhere; }
+      </style>
+      <details open><summary></summary><main></main>
+      <footer><div class="sum">合计<b></b></div>
+        <nav><label><input type="checkbox" id="all"> 全选可购</label>
+        <button id="refresh">刷新库存</button><a href="/clipboard/" target="_blank" rel="noopener">正式购物车 ↗</a></nav>
+        <button id="send"></button><output role="status"></output>
+        <nav><button id="restore">恢复上次清空</button><button class="danger" id="clear">清空临时购物车</button></nav>
+      </footer></details>`;
+    const $ = (selector) => root.querySelector(selector);
+    const add = createButton('加入临时购物车', 'local-cart');
+    const selected = new Set();
+    const panel = $('details');
+    const status = $('output');
+    let busy = false;
+    let items = [];
+    const selectable = (item) => ['stock', 'reserve'].includes(item.status) && item.price != null;
+    const checked = () => items.filter((item) => selectable(item) && selected.has(item.id));
+    function selection() {
+      const chosen = checked();
+      const count = items.filter(selectable).length;
+      $('#all').disabled = busy || !count;
+      $('#all').checked = count > 0 && chosen.length === count;
+      $('#all').indeterminate = chosen.length > 0 && chosen.length < count;
+      $('#send').disabled = busy || !chosen.length;
+      $('#send').textContent = '加入正式购物车' + (chosen.length ? ' · ' + chosen.length + '件 ' + cartTotal(chosen) : '');
+    }
+    function render() {
+      items = cartItems();
+      for (const key of selected) {
+        if (!items.some((item) => item.id === key && selectable(item))) selected.delete(key);
+      }
+      const saved = items.some((item) => item.id === id);
+      add.disabled = busy || saved;
+      add.title = add.textContent = saved ? '✓ 已在临时购物车' : '加入临时购物车';
+      $('summary').textContent = '临时购物车 · ' + items.length + ' 件　' + cartTotal(items);
+      const list = $('main');
+      const scroll = list.scrollTop;
+      list.replaceChildren();
+      if (!items.length) list.textContent = '尚未添加商品';
+      for (const [key, label] of Object.entries(CART_GROUPS)) {
+        const members = items.filter((item) => item.status === key);
+        if (!members.length) continue;
+        const heading = document.createElement('h4');
+        heading.className = key;
+        const subtotal = document.createElement('b');
+        subtotal.textContent = cartTotal(members);
+        heading.append(label + ' · ' + members.length, subtotal);
+        list.append(heading);
+        for (const item of members) {
+          const row = document.createElement('div');
+          row.className = 'row';
+          const box = document.createElement('input');
+          box.type = 'checkbox';
+          box.setAttribute('aria-label', '选择 ' + item.title);
+          box.checked = selected.has(item.id);
+          box.disabled = busy || !selectable(item);
+          box.onchange = () => {
+            if (box.checked) selected.add(item.id);
+            else selected.delete(item.id);
+            selection();
+          };
+          const link = document.createElement('a');
+          link.title = link.textContent = item.title;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          link.href = cartUrl(item).href;
+          const remove = document.createElement('button');
+          remove.textContent = '×';
+          remove.title = '移除 ' + item.title;
+          remove.setAttribute('aria-label', remove.title);
+          remove.disabled = busy;
+          remove.onclick = () => {
+            GM_deleteValue(CART_PREFIX + item.id);
+            render();
+          };
+          row.append(box, link, item.price == null ? '待确认' : formatArchiveCurrency(item.price), remove);
+          list.append(row);
+        }
+      }
+      list.scrollTop = scroll;
+      $('.sum b').textContent = cartTotal(items);
+      $('#clear').disabled = $('#refresh').disabled = busy || !items.length;
+      $('#restore').disabled = busy || !GM_getValue(CART_BACKUP, []).length;
+      selection();
+    }
+    add.onclick = () => {
+      const item = current();
+      panel.open = true;
+      if (!GM_getValue(CART_PREFIX + id)) storeCartItem({ ...item, added: Date.now() });
+      status.textContent = '';
+      render();
+    };
+    $('#all').onchange = () => {
+      selected.clear();
+      if ($('#all').checked) items.filter(selectable).forEach((item) => selected.add(item.id));
+      render();
+    };
+    $('#clear').onclick = (event) => {
+      if (!event.isTrusted || busy) return;
+      const snapshot = cartItems();
+      if (!snapshot.length || !window.confirm('确认清空临时购物车中的 ' + snapshot.length + ' 件商品？网站正式购物车不受影响。')) return;
+      GM_setValue(CART_BACKUP, snapshot);
+      for (const item of snapshot) GM_deleteValue(CART_PREFIX + item.id);
+      status.textContent = '已清空，可恢复上一次清空的商品。';
+      render();
+    };
+    $('#restore').onclick = () => {
+      for (const item of GM_getValue(CART_BACKUP, [])) {
+        if (!GM_getValue(CART_PREFIX + item.id)) storeCartItem(item);
+      }
+      GM_deleteValue(CART_BACKUP);
+      status.textContent = '已恢复，未覆盖现有商品。';
+      render();
+    };
+    $('#refresh').onclick = async () => {
+      busy = true;
+      selected.clear();
+      render();
+      let failed = 0;
+      try {
+        for (const [index, item] of items.entries()) {
+          status.textContent = '刷新中 ' + (index + 1) + '/' + items.length;
+          if (index) await new Promise((done) => setTimeout(done, 500));
+          try {
+            const url = cartUrl(item);
+            const { page, product: detail } = await fetchDetailPage(url, AbortSignal.timeout(15000));
+            const fresh = readCartItem(page, url, detail.rawTitle);
+            if (fresh.status === 'unknown' || fresh.price == null) failed++;
+            updateCartItem(item, fresh);
+          } catch {
+            failed++;
+          }
+        }
+        status.textContent = failed ? failed + ' 件未完整刷新，缺失信息保留原值。' : '价格和库存已刷新。';
+      } finally {
+        busy = false;
+        render();
+      }
+    };
+    $('#send').onclick = async (event) => {
+      const batch = checked();
+      if (!event.isTrusted || busy || !batch.length) return;
+      if (!window.confirm('将勾选的 ' + batch.length + ' 件商品各 1 件加入网站正式购物车？合计 ' + cartTotal(batch) + '。')) return;
+      busy = true;
+      render();
+      let done = 0;
+      try {
+        for (const item of batch) {
+          status.textContent = '正在加入 ' + (done + 1) + '/' + batch.length + '：' + item.title;
+          selected.delete(item.id);
+          await sendToNativeCart(item);
+          done++;
+          if (done < batch.length) await new Promise((resolve) => setTimeout(resolve, 600));
+        }
+        status.textContent = '已处理 ' + done + ' 件，请在正式购物车核对数量。';
+      } catch (error) {
+        status.textContent = '已确认 ' + done + ' 件，停止于「' + batch[done].title + '」：' + error.message;
+      } finally {
+        busy = false;
+        render();
+      }
+    };
+    const saved = GM_getValue(CART_PREFIX + id);
+    if (saved) updateCartItem(saved, current());
+    render();
+    panel.open = items.length > 0 && window.innerWidth >= 1150;
+    window.addEventListener('focus', () => { if (!busy) render(); });
+    group.append(add);
+    document.body.append(host);
   }
 
   function isCirclePage(url) {
@@ -3770,7 +4137,7 @@ legend {
     return [normalizeEventName(eventFull || ''), date].filter(Boolean).join(' · ');
   }
 
-  async function fetchCircleEvent(url, signal) {
+  async function fetchDetailPage(url, signal) {
     const response = await fetch(url, { mode: 'same-origin', signal });
     if (!response.ok || !getSiteDefinition(response.url) ||
         new URL(response.url).searchParams.get('product_id') !== url.searchParams.get('product_id')) {
@@ -3787,7 +4154,12 @@ legend {
         (canonical && new URL(canonical, url).searchParams.get('product_id') !== id)) {
       throw new Error('商品详情不完整');
     }
-    return rememberEvent(id, product.info);
+    return { page, product };
+  }
+
+  async function fetchCircleEvent(url, signal) {
+    const { product } = await fetchDetailPage(url, signal);
+    return rememberEvent(url.searchParams.get('product_id'), product.info);
   }
 
   function showCircleEvent(card, data) {
@@ -4081,6 +4453,10 @@ legend {
       circleVersionGroups,
       cachedEvent,
       circleEventLabel,
+      cartStatus,
+      cartTotal,
+      nativeCartButton,
+      readCartItem,
       extractProduct,
       insertIssueDate,
       mergeProductRecords,

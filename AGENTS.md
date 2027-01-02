@@ -33,6 +33,8 @@ Melonbooks selectors and visual colors belong in `SITE_DEFINITION`. Keep title f
 
 ## Preserved behavior
 
+- Keep the local cart in per-product userscript keys, separate from settings and purchases. Confirm clearing and retain a recoverable snapshot. Only send explicitly selected items after confirmation through the normal product form, never one-click checkout. Stop on uncertainty without automatic retries.
+
 - Left-aligned circle badges show event and/or 発行日 and use the title spacer without replacing promotions. Respect the persistent switch, visible doujin cards only, local purchase data before event cache, and at most two staggered same-origin requests. Never store failed responses as missing events or add purchases during lookup.
 
 - On circle pages, apply ebook and まとめ買い filters before folding recognized print editions by circle, category and base title. Count active ebook and bundle matches independently and only collapsed variants. Check all three toggles, expansion beside the primary card, and original order on disabling folding. Preserve placeholders and individual product IDs.
@@ -85,7 +87,7 @@ Treat changes to these behaviors as product decisions rather than cleanup.
 
 - Keep `@namespace` under `https://github.com/uyuni-saline`.
 - Keep `@homepageURL`, `@supportURL`, `@updateURL`, and `@downloadURL` aligned with this repository.
-- Keep the grants required for the settings menu and storage: `GM_registerMenuCommand`, `GM_getValue`, `GM_setValue`, and `GM_deleteValue`.
+- Keep the grants required for the settings menu and storage: `GM_listValues`, `GM_registerMenuCommand`, `GM_getValue`, `GM_setValue`, and `GM_deleteValue`.
 - Increment `@version` for every released userscript change, using semantic versioning.
 - Prefer narrow `@match` entries and retain the runtime URL validation in `getSiteDefinition`.
 - `@connect *` currently supports cover images served from changing third-party CDNs. If it is narrowed, verify real cover hosts on both supported Melonbooks detail paths first.
